@@ -81,7 +81,7 @@ type Config struct {
 	TuneLink func(*link.Config)
 	// GPUFree returns the free VRAM in bytes for the pre-load check (ruling B6); nil skips the check.
 	GPUFree func(ctx context.Context) (int64, error)
-	// RAMTotal is the PC's installed RAM in bytes for the RAM side of the pre-load check (ruling B76);
+	// RAMTotal is the PC's installed RAM in bytes for the RAM side of the pre-load check (ruling B78);
 	// 0 skips it.
 	RAMTotal int64
 	// KeepAwake is told whether Windows should be kept from sleeping on its own (§12.4); nil: never.
@@ -853,7 +853,7 @@ func (a *Agent) hashProgress(s *link.Session, id string) models.HashProgress {
 	}
 }
 
-// checkRAM is the RAM side of the pre-load check (ruling B76): what stays out of the GPU, weights and
+// checkRAM is the RAM side of the pre-load check (ruling B78): what stays out of the GPU, weights and
 // KV cache, must fit in the hub's RAM budget, RAM − max(6 GiB, 25 %). As in checkVRAM nothing is
 // adjusted, and an estimate on the unknown-layout fallback does not refuse. It reports whether the load
 // was refused.

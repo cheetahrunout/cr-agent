@@ -30,7 +30,7 @@ func downloadSplit(t *testing.T, w *world, h *hub) {
 	}
 }
 
-// Ruling B76: what stays out of the GPU must fit in the hub's RAM budget, RAM − max(6 GiB, 25 %).
+// Ruling B78: what stays out of the GPU must fit in the hub's RAM budget, RAM − max(6 GiB, 25 %).
 func TestRAMCheck(t *testing.T) {
 	// A budget of 20 MiB: the whole model (48 MiB) does not fit in it, token_embd alone (8 MiB) does.
 	w := newWorldWith(t, func(c *Config) { c.RAMTotal = 6<<30 + 20<<20 })

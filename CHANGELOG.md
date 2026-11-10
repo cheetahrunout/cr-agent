@@ -6,6 +6,10 @@ Add a section here for every release, newest first: scripts\build-release.ps1 re
 
 - Up to 4 people can now use the loaded model on your PC at the same time, when the one using it agrees in the hub. Your graphics memory and the total context stay as you set them: the context is divided between the people sharing.
 - Each person sharing has their own part of the context, so one person's long message cannot end another person's answer.
+- Fixed: large models that come in several files, where the first file only describes the model, could not be downloaded, added or loaded. The download ran to the end and then said that a file was not a valid GGUF file.
+- A downloaded file that cannot be used now stops the download as soon as it arrives, not after every other file of the model is in, and the agent's log says why.
+- The check for whether a model fits in your graphics memory now counts every file of a model that comes in several files, not only the first.
+- The first load after the agent starts checks the model's files, which takes minutes for a large model. The hub now sees that work going on, so the load no longer runs out of time.
 
 ## 0.2.7
 

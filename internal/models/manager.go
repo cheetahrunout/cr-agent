@@ -362,6 +362,10 @@ func (m *Manager) Download(a *protocol.DownloadArgs, onDone func(Outcome)) {
 			return
 		}
 	}
+	if err := setNames(a.Files); err != nil {
+		onDone(Outcome{Err: &Error{Code: protocol.ErrUnsupported, Field: "files", Message: err.Error()}})
+		return
+	}
 	m.mu.Lock()
 	e := m.index[a.ModelID]
 	if j := m.jobs[a.ModelID]; j != nil {
@@ -533,15 +537,30 @@ func (m *Manager) Delete(modelID string, loaded bool) *Error {
 	return nil
 }
 
-// Loadable is a model ready for llama-server.
+// Loadable is a model ready for llama-server. For a set of parts, Path is the first part (llama-server
+// finds the others by their names) and Header is the first part's header, which holds the model's keys;
+// a first part may hold no tensors at all. Sizes has the tensors of every part.
 type Loadable struct {
 	Path   string
-	Size   int64
+	Size   int64 // all parts together
 	Header *gguf.Header
+	// Sizes is every tensor's bytes over all parts, each part measured on its own (offsets count from
+	// each file's own data section). SizesOK is false when a tensor's end is unknown.
+	Sizes   map[string]int64
+	SizesOK bool
 }
+
+// HashProgress is told how far the hashing of a first load got, over all of the model's files.
+type HashProgress func(done, total int64)
 
 // Resolve returns the file to load for a model id after the GGUF pre-check (§9.2).
 func (m *Manager) Resolve(modelID string) (*Loadable, *Error) {
+	return m.ResolveProgress(modelID, nil)
+}
+
+// ResolveProgress is Resolve, telling progress how far the hashing of a first load got. The hash of a
+// large model takes minutes, and whoever waits for the load can tell work from a hang by it.
+func (m *Manager) ResolveProgress(modelID string, progress HashProgress) (*Loadable, *Error) {
 	m.refreshImported()
 	m.mu.Lock()
 	e := m.index[modelID]
@@ -575,27 +594,57 @@ func (m *Manager) Resolve(modelID string) (*Loadable, *Error) {
 		}
 		return nil, errf(protocol.ErrDenied, "this PC has no record of downloading this model; download it again")
 	}
-	if err := noReparse(dir, filepath.Dir(path)); err != nil {
-		return nil, errf(protocol.ErrEngineFailed, "%v", err)
+	names := make([]string, 0, len(files))
+	for _, f := range files {
+		if err := noReparse(dir, filepath.Dir(e.path(dir, f.Path))); err != nil {
+			return nil, errf(protocol.ErrEngineFailed, "%v", err)
+		}
+		names = append(names, f.Path)
 	}
-	if herr := m.checkHashes(e, dir, files); herr != nil {
+	if err := setNames(names); err != nil {
+		return nil, errf(protocol.ErrUnsupported, "%s", err.Error())
+	}
+	if herr := m.checkHashes(e, dir, files, progress); herr != nil {
 		return nil, herr
 	}
-	h, err := checkFile(path)
-	if err != nil {
-		m.log.Warn("pre-load check failed", "model_id", modelID, "err", err.Error())
-		return nil, errf(protocol.ErrEngineFailed, "the model file failed the GGUF check")
+	// Every part is checked, and every part's tensors count: the first part alone may hold none of the
+	// weights, and the fit check must see all of them.
+	l := &Loadable{Path: path, Sizes: map[string]int64{}, SizesOK: true}
+	for i, f := range files {
+		h, size, err := checkSetFile(e.path(dir, f.Path), i, len(files))
+		if err != nil {
+			m.log.Warn("pre-load check failed", "model_id", modelID, "file", f.Path, "part", i+1, "of", len(files), "err", err.Error())
+			return nil, errf(protocol.ErrEngineFailed, "the model file failed the GGUF check")
+		}
+		if i == 0 {
+			l.Header = h
+		}
+		sizes, ok := h.TensorBytes(uint64(size))
+		l.SizesOK = l.SizesOK && ok
+		for name, n := range sizes {
+			if _, dup := l.Sizes[name]; dup {
+				m.log.Warn("pre-load check failed: a tensor is in two parts", "model_id", modelID, "tensor", name)
+				return nil, errf(protocol.ErrEngineFailed, "the parts of the model do not belong together")
+			}
+			l.Sizes[name] = n
+		}
+		l.Size += size
 	}
-	st, err := os.Stat(path)
-	if err != nil {
-		return nil, errf(protocol.ErrEngineFailed, "the model file cannot be read")
-	}
-	return &Loadable{Path: path, Size: st.Size(), Header: h}, nil
+	return l, nil
 }
 
 // checkHashes hashes a model's files on their first load in this process (finding M3). The index says
 // what the hash must be; the file on disk may have changed since it was downloaded.
-func (m *Manager) checkHashes(e *Entry, dir string, files []protocol.LocalFile) *Error {
+func (m *Manager) checkHashes(e *Entry, dir string, files []protocol.LocalFile, progress HashProgress) *Error {
+	var total, base int64
+	for _, f := range files {
+		total += f.Size
+	}
+	report := func(done int64) {
+		if progress != nil {
+			progress(base+done, total)
+		}
+	}
 	for _, f := range files {
 		path := e.path(dir, f.Path)
 		// One hash at a time per file: a second load of it waits and then finds the result.
@@ -607,17 +656,20 @@ func (m *Manager) checkHashes(e *Entry, dir string, files []protocol.LocalFile) 
 		}
 		m.mu.Unlock()
 		lock.Lock()
-		herr := m.checkHash(e, path, f)
+		herr := m.checkHash(e, path, f, report)
 		lock.Unlock()
 		if herr != nil {
 			return herr
 		}
+		base += f.Size
+		report(0)
 	}
 	return nil
 }
 
 // checkHash hashes one file unless this process already did, for this size and modified time.
-func (m *Manager) checkHash(e *Entry, path string, f protocol.LocalFile) *Error {
+// read is told how many bytes of it were hashed so far.
+func (m *Manager) checkHash(e *Entry, path string, f protocol.LocalFile, read func(int64)) *Error {
 	st, serr := os.Stat(path)
 	key := ""
 	if serr == nil && hasSecondName(path) {
@@ -649,7 +701,7 @@ func (m *Manager) checkHash(e *Entry, path string, f protocol.LocalFile) *Error 
 		m.testBeforeHash()
 	}
 	t0 := time.Now()
-	sum, err := hashFile(context.Background(), path)
+	sum, err := hashFileProgress(context.Background(), path, read)
 	if serr != nil || err != nil || sum != f.SHA256 {
 		m.mu.Lock()
 		if m.index[e.ModelID] == e {
@@ -689,22 +741,59 @@ func hasSecondName(path string) bool {
 	return err == nil && n != 1
 }
 
-// checkFile is the GGUF pre-check: magic, version, caps, and every tensor inside the file.
-func checkFile(path string) (*gguf.Header, error) {
+// checkFile is the GGUF pre-check: magic, version, caps, and every tensor inside the file. It returns
+// the header and the size of the file it read.
+func checkFile(path string) (*gguf.Header, int64, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer f.Close()
 	st, err := f.Stat()
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	h, err := gguf.Parse(f, gguf.MaxHeaderBytes, time.Now().Add(2*time.Second))
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	return h, h.CheckLayout(uint64(st.Size()))
+	return h, st.Size(), h.CheckLayout(uint64(st.Size()))
+}
+
+// setNames checks that a model's files can load as one model: a single file, or every part of one
+// set in order and in one folder, named as llama.cpp's loader looks for them (<prefix>-0000i-of-0000n.gguf
+// next to the first part). llama-server is given the first file and finds the others by those names.
+func setNames(names []string) error {
+	if len(names) <= 1 {
+		return nil
+	}
+	g := reSplit.FindStringSubmatch(names[0])
+	if g == nil {
+		return errors.New("these files are not the parts of one model, so only the first would ever load")
+	}
+	for i, n := range names {
+		if n != fmt.Sprintf("%s-%05d-of-%05d.gguf", g[1], i+1, len(names)) {
+			return fmt.Errorf("these files are not the %d parts of one model in order", len(names))
+		}
+	}
+	return nil
+}
+
+// checkSetFile is checkFile for file i (from 0) of a model's n files: its header must name it as part
+// i of a set of n, or as a file of its own when n is 1. llama-server is given the first file and finds
+// the other parts by name, so files in another order, or a part on its own, cannot load as named.
+func checkSetFile(path string, i, n int) (*gguf.Header, int64, error) {
+	h, size, err := checkFile(path)
+	if err != nil {
+		return nil, 0, err
+	}
+	switch {
+	case n == 1 && h.SplitCount != 1:
+		return nil, 0, fmt.Errorf("the file is one part of a set of %d, and the other parts were not named", h.SplitCount)
+	case n > 1 && (h.SplitCount != int64(n) || h.SplitNo != int64(i)):
+		return nil, 0, fmt.Errorf("file %d of %d says it is part %d of %d", i+1, n, h.SplitNo+1, h.SplitCount)
+	}
+	return h, size, nil
 }
 
 // CheckFolder validates a model folder the host chose and returns its absolute path: a local,

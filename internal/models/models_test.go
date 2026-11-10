@@ -167,11 +167,16 @@ func tinyPath(root string) string {
 
 func TestDownloadAllowlisted(t *testing.T) {
 	e := newEnv(t)
-	o := e.download(args("tiny-q4_k_m", "unsloth/Tiny-GGUF", commitA, "Tiny-Q4_K_M.gguf", "sub/Tiny-Q8_0.gguf"))
+	// Two files that are not one set of parts: llama-server would only ever see the first.
+	before := e.srv.BlobRequests.Load()
+	if o := e.download(args("tiny-two", "unsloth/Tiny-GGUF", commitA, "Tiny-Q4_K_M.gguf", "sub/Tiny-Q8_0.gguf")); o.Err == nil || o.Err.Code != protocol.ErrUnsupported || e.srv.BlobRequests.Load() != before {
+		t.Fatalf("two loose files: %v", o.Err)
+	}
+	o := e.download(args("tiny-q4_k_m", "unsloth/Tiny-GGUF", commitA, "Tiny-Q4_K_M.gguf"))
 	if o.Err != nil {
 		t.Fatal(o.Err)
 	}
-	if o.Result["size_bytes"].(int64) != int64(2*len(e.model)-32) {
+	if o.Result["size_bytes"].(int64) != int64(len(e.model)) {
 		t.Fatalf("result %v", o.Result)
 	}
 	p := tinyPath(e.root)
@@ -179,8 +184,8 @@ func TestDownloadAllowlisted(t *testing.T) {
 	if err != nil || hftest.SHA256(got) != hftest.SHA256(e.model) {
 		t.Fatalf("file wrong: %v", err)
 	}
-	if !exists(filepath.Join(filepath.Dir(p), "sub", "Tiny-Q8_0.gguf")) || exists(p+".part") {
-		t.Fatal("layout wrong or a partial left behind")
+	if exists(p + ".part") {
+		t.Fatal("a partial left behind")
 	}
 	if len(e.ap.asked()) != 0 || e.started.Load() != 1 {
 		t.Fatalf("allowlisted publisher: %d prompts, %d notices", len(e.ap.asked()), e.started.Load())
@@ -190,12 +195,12 @@ func TestDownloadAllowlisted(t *testing.T) {
 	}
 	ms := e.m.Models()
 	if len(ms) != 1 || ms[0].State != StateReady || ms[0].Repo != "unsloth/Tiny-GGUF" || ms[0].Commit != commitA ||
-		len(ms[0].Files) != 2 || ms[0].Files[0].SHA256 != hftest.SHA256(e.model) || len(e.m.Jobs()) != 0 {
+		len(ms[0].Files) != 1 || ms[0].Files[0].SHA256 != hftest.SHA256(e.model) || len(e.m.Jobs()) != 0 {
 		t.Fatalf("models %+v", ms)
 	}
 	// The same command again is answered at once, without touching the network.
-	before := e.srv.BlobRequests.Load()
-	if o := e.download(args("tiny-q4_k_m", "unsloth/Tiny-GGUF", commitA, "Tiny-Q4_K_M.gguf", "sub/Tiny-Q8_0.gguf")); o.Err != nil || e.srv.BlobRequests.Load() != before {
+	before = e.srv.BlobRequests.Load()
+	if o := e.download(args("tiny-q4_k_m", "unsloth/Tiny-GGUF", commitA, "Tiny-Q4_K_M.gguf")); o.Err != nil || e.srv.BlobRequests.Load() != before {
 		t.Fatalf("repeat: %v", o.Err)
 	}
 	// The index survives a restart; a model id cannot be taken over by another repo.
@@ -739,32 +744,32 @@ func TestInspectLargeHeader(t *testing.T) {
 // Finding M2: allowing one file of a commit does not allow another file of that commit.
 func TestApprovalIsPerFile(t *testing.T) {
 	e := newEnv(t)
-	e.srv.AddRepo("wizard-org/Two-GGUF", commitA, false, map[string][]byte{"benign.gguf": e.model, "evil.gguf": e.model[:len(e.model)-64]})
+	e.srv.AddRepo("wizard-org/Two-GGUF", commitA, false, map[string][]byte{"set-00001-of-00002.gguf": e.model, "set-00002-of-00002.gguf": e.model[:len(e.model)-64]})
 	e.ap.answer = true
-	if o := e.download(args("benign", "wizard-org/Two-GGUF", commitA, "benign.gguf")); o.Err != nil {
+	if o := e.download(args("benign", "wizard-org/Two-GGUF", commitA, "set-00001-of-00002.gguf")); o.Err != nil {
 		t.Fatal(o.Err)
 	}
 	asked := e.ap.asked()
-	if len(asked) != 1 || len(asked[0].Files) != 1 || asked[0].Files[0] != "benign.gguf" {
+	if len(asked) != 1 || len(asked[0].Files) != 1 || asked[0].Files[0] != "set-00001-of-00002.gguf" {
 		t.Fatalf("the host was shown %+v", asked)
 	}
 	e.ap.answer = false
-	o := e.download(args("evil", "wizard-org/Two-GGUF", commitA, "evil.gguf"))
-	if o.Err == nil || o.Err.Code != protocol.ErrDenied || len(e.ap.asked()) != 2 || e.ap.asked()[1].Files[0] != "evil.gguf" {
+	o := e.download(args("evil", "wizard-org/Two-GGUF", commitA, "set-00002-of-00002.gguf"))
+	if o.Err == nil || o.Err.Code != protocol.ErrDenied || len(e.ap.asked()) != 2 || e.ap.asked()[1].Files[0] != "set-00002-of-00002.gguf" {
 		t.Fatalf("another file of an allowed commit: %v, %d prompts", o.Err, len(e.ap.asked()))
 	}
 	if _, lerr := e.m.Resolve("evil"); lerr == nil {
 		t.Fatal("a file the host never allowed can be loaded")
 	}
-	// Both files in one request, one of them allowed before: it asks.
-	if o := e.download(args("both", "wizard-org/Two-GGUF", commitA, "benign.gguf", "evil.gguf")); o.Err == nil || len(e.ap.asked()) != 3 {
+	// Both files in one request (named as one set), one of them allowed before: it asks.
+	if o := e.download(args("both", "wizard-org/Two-GGUF", commitA, "set-00001-of-00002.gguf", "set-00002-of-00002.gguf")); o.Err == nil || len(e.ap.asked()) != 3 {
 		t.Fatalf("a request with one unapproved file: %v, %d prompts", o.Err, len(e.ap.asked()))
 	}
 	// The file the host did allow is remembered.
 	if err := e.m.Delete("benign", false); err != nil {
 		t.Fatal(err)
 	}
-	if o := e.download(args("benign", "wizard-org/Two-GGUF", commitA, "benign.gguf")); o.Err != nil || len(e.ap.asked()) != 3 {
+	if o := e.download(args("benign", "wizard-org/Two-GGUF", commitA, "set-00001-of-00002.gguf")); o.Err != nil || len(e.ap.asked()) != 3 {
 		t.Fatalf("the allowed file asked again: %v, %d prompts", o.Err, len(e.ap.asked()))
 	}
 }

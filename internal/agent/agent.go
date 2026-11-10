@@ -782,7 +782,7 @@ func (a *Agent) cmdLoad(s *link.Session, id string, args *protocol.LoadArgs, pau
 		if a.testBeforeResolve != nil {
 			a.testBeforeResolve()
 		}
-		l, lerr := a.cfg.Models.Resolve(args.ModelID)
+		l, lerr := a.cfg.Models.ResolveProgress(args.ModelID, a.hashProgress(s, id))
 		if lerr != nil {
 			a.modelErr(s, id, lerr)
 			return
@@ -825,6 +825,27 @@ func (a *Agent) cmdLoad(s *link.Session, id string, args *protocol.LoadArgs, pau
 	_ = s.Send(&protocol.CmdDone{ID: id, Result: res})
 }
 
+// hashProgressEvery is how often a load reports the hashing of a first load. The hub restarts its load
+// deadline on each report, so the minutes a large model's hash takes do not count against it.
+const hashProgressEvery = 5 * time.Second
+
+// hashProgress reports a first load's hashing to the hub as cmd.progress, at most every hashProgressEvery.
+func (a *Agent) hashProgress(s *link.Session, id string) models.HashProgress {
+	var last time.Time
+	return func(done, total int64) {
+		if time.Since(last) < hashProgressEvery && done < total {
+			return
+		}
+		last = time.Now()
+		d, t := done, total
+		p := 0.0
+		if total > 0 {
+			p = float64(done) * 100 / float64(total)
+		}
+		_ = s.Send(&protocol.CmdProgress{ID: id, State: "running", Pct: &p, BytesDone: &d, BytesTotal: &t})
+	}
+}
+
 // checkVRAM is the pre-load check of ruling B6: the estimate for these settings, from the model's own
 // header, must fit in the free VRAM minus 0.5 GiB. Nothing is adjusted: a load that does not fit is
 // refused with the numbers. It reports whether the load was refused, and the megabytes it estimated.
@@ -835,11 +856,11 @@ func (a *Agent) checkVRAM(s *link.Session, id string, l *models.Loadable, st pro
 	if a.cfg.GPUFree == nil {
 		return false, 0
 	}
-	sizes, ok := l.Header.TensorBytes(uint64(l.Size))
-	if !ok {
+	// The sizes are every part's: the first part of a set may hold few of the weights, or none.
+	if !l.SizesOK {
 		return false, 0
 	}
-	est := fit.For(l.Header, sizes, st)
+	est := fit.For(l.Header, l.Sizes, st)
 	if est.Total() == 0 {
 		return false, 0 // nothing goes to the GPU
 	}

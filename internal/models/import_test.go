@@ -228,19 +228,16 @@ func TestScanRules(t *testing.T) {
 	}
 }
 
-func split(e *env, count int) []byte {
-	f := gguftest.Default()
-	f.SplitCount = count
-	f.DataBytes = 4096
-	return gguftest.Build(f)
-}
-
-// A multi-part set is one entry, and refused until every part is there.
+// A multi-part set is one entry, and refused until every part is there. Its first part holds only the
+// metadata, unpadded, as unsloth's large sets do.
 func TestMultiPart(t *testing.T) {
 	e := newEnv(t)
-	part := split(e, 3)
-	e.put("big-00001-of-00003.gguf", part)
-	e.put("big-00003-of-00003.gguf", part)
+	f := gguftest.Default()
+	f.Vocab, f.DataBytes = 101, 4096
+	parts := gguftest.BuildSplit(f, 3, true)
+	part := parts[2]
+	e.put("big-00001-of-00003.gguf", parts[0])
+	e.put("big-00003-of-00003.gguf", parts[2])
 	if s := e.m.Scan(); len(s.Found) != 0 || !strings.Contains(refusedWhy(s, "big-00001-of-00003.gguf"), "2 of the parts") {
 		t.Fatalf("incomplete: %+v", s)
 	}
@@ -249,7 +246,12 @@ func TestMultiPart(t *testing.T) {
 		t.Fatalf("a wrong part number made it complete: %+v", s)
 	}
 	os.Remove(filepath.Join(e.root, "big-00005-of-00003.gguf"))
-	e.put("big-00002-of-00003.gguf", part)
+	// Part 3's contents under part 2's name: llama.cpp would load the wrong file as part 2.
+	e.put("big-00002-of-00003.gguf", parts[2])
+	if s := e.m.Scan(); len(s.Found) != 0 || !strings.Contains(refusedWhy(s, "big-00001-of-00003.gguf"), "another part") {
+		t.Fatalf("parts out of place: %+v", s)
+	}
+	e.put("big-00002-of-00003.gguf", parts[1])
 	s := e.m.Scan()
 	if len(s.Found) != 1 || len(s.Found[0].Files) != 3 || s.Found[0].Key != "big-00001-of-00003.gguf" {
 		t.Fatalf("complete: %+v", s)
@@ -260,6 +262,14 @@ func TestMultiPart(t *testing.T) {
 	}
 	if len(e.m.Models()) != 1 || len(e.m.Scan().Found) != 0 {
 		t.Fatal("a set made more than one entry")
+	}
+	// The load sees every part's tensors, though the first part holds none.
+	l, lerr := e.m.Resolve("big")
+	if lerr != nil {
+		t.Fatal(lerr)
+	}
+	if !l.SizesOK || len(l.Sizes) != len(gguftest.Names(f)) || l.Header.BlockCount != 2 || !strings.HasSuffix(l.Path, "big-00001-of-00003.gguf") {
+		t.Fatalf("resolve: %d sizes ok=%v %+v", len(l.Sizes), l.SizesOK, l.Header)
 	}
 	// A file that says it is a part, under a name that does not.
 	e2 := newEnv(t)

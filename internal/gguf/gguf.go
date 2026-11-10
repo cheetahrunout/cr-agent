@@ -533,7 +533,17 @@ func (h *Header) TensorBytes(fileSize uint64) (sizes map[string]int64, ok bool) 
 
 // CheckLayout is the pre-load sanity check on a whole local file: every tensor starts on the
 // alignment and lies inside the file.
+//
+// A file without tensors has no data section, so nothing pads it to the alignment: the first part of
+// a split set that holds only the metadata ends right after its header (gguf-split writes it so, and
+// llama.cpp loads it). Only the header itself must lie inside such a file.
 func (h *Header) CheckLayout(fileSize uint64) error {
+	if h.HeaderSize > fileSize {
+		return errors.New("gguf: header runs past the end of the file")
+	}
+	if len(h.Tensors) == 0 {
+		return nil
+	}
 	if h.DataOffset > fileSize {
 		return errors.New("gguf: header runs past the end of the file")
 	}

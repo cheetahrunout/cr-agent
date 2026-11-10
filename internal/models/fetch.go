@@ -239,7 +239,7 @@ func (m *Manager) fetchAll(ctx context.Context, j *job, e *Entry) *Error {
 	}()
 
 	var base int64
-	for _, f := range e.Files {
+	for i, f := range e.Files {
 		var err error
 		for attempt := 0; ; attempt++ {
 			err = m.fetchFile(ctx, j, e, root, f, base)
@@ -268,12 +268,13 @@ func (m *Manager) fetchAll(ctx context.Context, j *job, e *Entry) *Error {
 		}
 		base += f.Size
 		j.done.Store(base)
-	}
-	// The files are in place and hashed; the GGUF pre-check is the last gate before "ready".
-	for _, f := range e.Files {
-		if _, err := checkFile(e.path(root, f.Path)); err != nil {
+		// The file is in place and hashed; the GGUF pre-check is the last gate before "ready". It runs
+		// on each file as soon as it is in, so a set that cannot load ends here, not after every other
+		// part has been fetched too.
+		if _, _, err := checkSetFile(e.path(root, f.Path), i, len(e.Files)); err != nil {
+			m.log.Warn("a downloaded file failed the GGUF check", "model_id", e.ModelID, "file", f.Path, "part", i+1, "of", len(e.Files), "err", err.Error())
 			removeFiles(root, e, m.log)
-			return errf(protocol.ErrUnsupported, "a downloaded file is not a valid GGUF file")
+			return errf(protocol.ErrUnsupported, "file %d of %d is not a GGUF file this agent can load (the reason is in the agent's log)", i+1, len(e.Files))
 		}
 	}
 	return nil
@@ -294,28 +295,40 @@ func (m *Manager) spaceFor(root string, remaining int64) *Error {
 }
 
 func hashFile(ctx context.Context, path string) (string, error) {
+	return hashFileProgress(ctx, path, nil)
+}
+
+// hashFileProgress is hashFile, telling read (when not nil) how many bytes it has hashed so far.
+func hashFileProgress(ctx context.Context, path string, read func(int64)) (string, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return "", err
 	}
 	defer f.Close()
 	h := sha256.New()
-	if _, err := io.Copy(h, &ctxReader{ctx: ctx, r: f}); err != nil {
+	if _, err := io.CopyBuffer(h, &ctxReader{ctx: ctx, r: f, read: read}, make([]byte, 1<<20)); err != nil {
 		return "", err
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 type ctxReader struct {
-	ctx context.Context
-	r   io.Reader
+	ctx  context.Context
+	r    io.Reader
+	read func(int64) // optional: the running total
+	n    int64
 }
 
 func (c *ctxReader) Read(p []byte) (int, error) {
 	if err := c.ctx.Err(); err != nil {
 		return 0, err
 	}
-	return c.r.Read(p)
+	n, err := c.r.Read(p)
+	if n > 0 && c.read != nil {
+		c.n += int64(n)
+		c.read(c.n)
+	}
+	return n, err
 }
 
 func (m *Manager) fetchFile(ctx context.Context, j *job, e *Entry, root string, f protocol.LocalFile, base int64) error {

@@ -47,6 +47,70 @@ func TestParseSplit(t *testing.T) {
 	}
 }
 
+// The first part of a split set may hold only the metadata, unpadded: unsloth's
+// Qwen3.8-Flash-Next UD-IQ1_M ends its first part 6 bytes before the next multiple of 32.
+func TestMetadataOnlyFirstPart(t *testing.T) {
+	f := gguftest.Default()
+	f.Vocab = 101 // a header length that is not a multiple of 32
+	parts := gguftest.BuildSplit(f, 3, true)
+	first := parts[0]
+	h, err := Parse(bytes.NewReader(first), MaxHeaderBytes, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(h.Tensors) != 0 || h.SplitCount != 3 || h.SplitNo != 0 || h.Arch != "llama" {
+		t.Fatalf("header %+v", h)
+	}
+	if h.DataOffset <= uint64(len(first)) {
+		t.Fatalf("the test file is padded (data offset %d, size %d): it proves nothing", h.DataOffset, len(first))
+	}
+	if err := h.CheckLayout(uint64(len(first))); err != nil {
+		t.Fatalf("metadata-only part refused: %v", err)
+	}
+	if err := h.CheckLayout(h.HeaderSize - 1); err == nil {
+		t.Fatal("a file shorter than its header passed")
+	}
+	seen := 0
+	for no, raw := range parts[1:] {
+		h, err := Parse(bytes.NewReader(raw), MaxHeaderBytes, time.Time{})
+		if err != nil {
+			t.Fatalf("part %d: %v", no+2, err)
+		}
+		if h.SplitNo != int64(no+1) || h.SplitCount != 3 || h.Arch != "" {
+			t.Fatalf("part %d: %+v", no+2, h)
+		}
+		if err := h.CheckLayout(uint64(len(raw))); err != nil {
+			t.Fatalf("part %d: %v", no+2, err)
+		}
+		seen += len(h.Tensors)
+	}
+	if seen != len(gguftest.Names(f)) {
+		t.Fatalf("%d tensors over the parts, want %d", seen, len(gguftest.Names(f)))
+	}
+}
+
+// The real first part of a split set, when one is on this PC (CRAGENT_TEST_GGUF_META_PART).
+func TestRealMetadataOnlyPart(t *testing.T) {
+	path := os.Getenv("CRAGENT_TEST_GGUF_META_PART")
+	if path == "" {
+		t.Skip("CRAGENT_TEST_GGUF_META_PART not set")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	st, _ := f.Stat()
+	h, err := Parse(f, MaxHeaderBytes, time.Now().Add(2*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.CheckLayout(uint64(st.Size())); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("arch=%s tensors=%d split=%d/%d size=%d data offset=%d", h.Arch, len(h.Tensors), h.SplitNo, h.SplitCount, st.Size(), h.DataOffset)
+}
+
 func TestParseRejects(t *testing.T) {
 	good := gguftest.Build(gguftest.Default())
 	mut := func(fn func(b []byte) []byte) []byte { return fn(append([]byte(nil), good...)) }

@@ -123,6 +123,7 @@ var (
 	errLink  = errors.New("it is a link, not a file in this folder")
 	errGGUF  = errors.New("it is not a complete GGUF file (still being copied?)")
 	errParts = errors.New("it is one part of a multi-part set, and the other parts are not here")
+	errPartNo = errors.New("its contents say it is another part of the set than its name does")
 )
 
 // schemaFile adds to ValidGGUFFile what the schema's ggufFile pattern says of a folder name: at most
@@ -191,8 +192,20 @@ func readHeader(f *os.File, size int64) (*gguf.Header, error) {
 	return h, nil
 }
 
-// checkPart opens, checks and closes one file; count is the set's size, or 1 for a file of its own.
-func checkPart(root, rel string, count int64) (Stamp, error) {
+// partOf checks a header against the file's place: part no (from 1) of a set of count, or count 1
+// for a file of its own. llama.cpp finds the parts by their names, so the header must agree with them.
+func partOf(h *gguf.Header, no, count int64) error {
+	switch {
+	case max(h.SplitCount, 1) != count:
+		return errParts
+	case count > 1 && h.SplitNo != no-1:
+		return errPartNo
+	}
+	return nil
+}
+
+// checkPart opens, checks and closes one file: part no (from 1) of a set of count, or 1 of 1.
+func checkPart(root, rel string, no, count int64) (Stamp, error) {
 	f, st, err := openConfined(root, rel)
 	if err != nil {
 		return Stamp{}, err
@@ -202,8 +215,8 @@ func checkPart(root, rel string, count int64) (Stamp, error) {
 	if err != nil {
 		return Stamp{}, err
 	}
-	if max(h.SplitCount, 1) != count {
-		return Stamp{}, errParts
+	if err := partOf(h, no, count); err != nil {
+		return Stamp{}, err
 	}
 	return Stamp{Size: st.Size(), ModTime: st.ModTime()}, nil
 }
@@ -298,7 +311,7 @@ func (m *Manager) Scan() Scan {
 		s.parts[no] = rel
 	}
 	for _, rel := range singles {
-		seen, err := checkPart(root, rel, 1)
+		seen, err := checkPart(root, rel, 1, 1)
 		if err != nil {
 			out.Refused = append(out.Refused, Refused{rel, reason(err)})
 			continue
@@ -323,7 +336,7 @@ func (m *Manager) Scan() Scan {
 		f := Found{Key: first}
 		var bad error
 		for _, no := range nos {
-			seen, err := checkPart(root, s.parts[no], s.total)
+			seen, err := checkPart(root, s.parts[no], no, s.total)
 			if err != nil {
 				bad = fmt.Errorf("part %d: %s", no, reason(err))
 				break
@@ -346,7 +359,7 @@ func (m *Manager) Scan() Scan {
 // reason keeps a dialog's text to the agent's own strings: a raw system error carries a full path.
 func reason(err error) string {
 	switch {
-	case errors.Is(err, errName), errors.Is(err, errLink), errors.Is(err, errGGUF), errors.Is(err, errParts):
+	case errors.Is(err, errName), errors.Is(err, errLink), errors.Is(err, errGGUF), errors.Is(err, errParts), errors.Is(err, errPartNo):
 		return err.Error()
 	}
 	return "it cannot be read"
@@ -429,7 +442,7 @@ func (m *Manager) importOne(ctx context.Context, root string, f Found, progress 
 	files := make([]protocol.LocalFile, 0, count)
 	var done int64
 	for i, rel := range f.Files {
-		sum, size, err := m.hashPart(ctx, root, rel, count, f.Seen[i], func(n int64) { progress(rel, done+n) })
+		sum, size, err := m.hashPart(ctx, root, rel, int64(i+1), count, f.Seen[i], func(n int64) { progress(rel, done+n) })
 		if err != nil {
 			return "", err
 		}
@@ -487,7 +500,7 @@ func (m *Manager) importOne(ctx context.Context, root string, f Found, progress 
 
 // hashPart checks one file again and hashes it through the same open handle, so what was checked is
 // what was hashed; a file that changed meanwhile is refused.
-func (m *Manager) hashPart(ctx context.Context, root, rel string, count int64, seen Stamp, progress func(int64)) (string, int64, error) {
+func (m *Manager) hashPart(ctx context.Context, root, rel string, no, count int64, seen Stamp, progress func(int64)) (string, int64, error) {
 	f, st, err := openConfined(root, rel)
 	if err != nil {
 		return "", 0, err
@@ -500,8 +513,8 @@ func (m *Manager) hashPart(ctx context.Context, root, rel string, count int64, s
 	if err != nil {
 		return "", 0, err
 	}
-	if max(h.SplitCount, 1) != count {
-		return "", 0, errParts
+	if err := partOf(h, no, count); err != nil {
+		return "", 0, err
 	}
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return "", 0, err

@@ -94,12 +94,12 @@ func TestWhatStaysInRAM(t *testing.T) {
 		moe    int
 		ram    int64
 	}{
-		{protocol.Layers(0), 0, total + 4*kvBlock},                   // all on the CPU, the output too
-		{protocol.Layers(1), 0, 1000 + 7 + 4*400 + 4*kvBlock},        // only the output on the GPU
-		{protocol.Layers(3), 0, 1000 + 7 + 2*400 + 2*kvBlock},        // the first two blocks stay
-		{protocol.AllLayers(), 0, 1000 + 7},                          // token_embd and the odd tensor only
-		{protocol.Layers(99), 0, 1000 + 7},                           //
-		{protocol.AllLayers(), 3, 1000 + 7 + 3*300},                  // the experts n_cpu_moe keeps back
+		{protocol.Layers(0), 0, total + 4*kvBlock},                  // all on the CPU, the output too
+		{protocol.Layers(1), 0, 1000 + 7 + 4*400 + 4*kvBlock},       // only the output on the GPU
+		{protocol.Layers(3), 0, 1000 + 7 + 2*400 + 2*kvBlock},       // the first two blocks stay
+		{protocol.AllLayers(), 0, 1000 + 7},                         // token_embd and the odd tensor only
+		{protocol.Layers(99), 0, 1000 + 7},                          //
+		{protocol.AllLayers(), 3, 1000 + 7 + 3*300},                 // the experts n_cpu_moe keeps back
 		{protocol.Layers(3), 3, 1000 + 7 + 2*400 + 300 + 2*kvBlock}, // blocks 0-1 whole, block 2's experts
 	}
 	for _, c := range cases {
@@ -121,6 +121,45 @@ func TestWhatStaysInRAM(t *testing.T) {
 	// No block count: everything counts, and the estimate is a guess.
 	if ram, uncertain := RAMFor(&gguf.Header{}, sizes, settings(protocol.AllLayers(), 1024, "f16")); ram != total || !uncertain {
 		t.Errorf("no layout: %d uncertain %v", ram, uncertain)
+	}
+}
+
+// Qwen3.8-Flash-Next's n-gram table stays on disk: llama.cpp reads it lazily, row by row, when it is
+// over 4 GiB, and only for the architecture that asks for it.
+func TestTableOnDiskNeedsNoRAM(t *testing.T) {
+	base := map[string]int64{"token_embd.weight": 1000, "output.weight": 50, "blk.0.ffn_up_exps.weight": 300}
+	with := func(table int64) map[string]int64 {
+		s := map[string]int64{"per_layer_token_embd.weight": table}
+		for k, v := range base {
+			s[k] = v
+		}
+		return s
+	}
+	cpu := settings(protocol.Layers(0), 1024, "f16")
+	for _, c := range []struct {
+		arch  string
+		table int64
+		ram   int64
+	}{
+		{"qwen4exp", 28_800_000_000, 1350},                 // the IQ4_NL table: on disk
+		{"qwen4exp", 4<<30 + 1, 1350},                      // just over the engine's threshold
+		{"qwen4exp", 4 << 30, 1350 + 4<<30},                // at it: loaded like any tensor
+		{"gemma3n", 28_800_000_000, 1350 + 28_800_000_000}, // a table the engine does not read lazily
+	} {
+		h := &gguf.Header{Arch: c.arch, BlockCount: 1, HeadCount: 4, HeadCountKV: 2, EmbeddingLength: 64}
+		ram, _ := RAMFor(h, with(c.table), cpu)
+		kv, _ := kvCache(h, cpu, 0)
+		if ram-kv != c.ram {
+			t.Errorf("%s with a %d-byte table: %d bytes of weights in RAM, want %d", c.arch, c.table, ram-kv, c.ram)
+		}
+		// Never on the GPU either: it is an input table.
+		if e := For(h, with(c.table), settings(protocol.AllLayers(), 1024, "f16")); e.Weights != 350 {
+			t.Errorf("%s: %d bytes of weights on the GPU, want 350", c.arch, e.Weights)
+		}
+	}
+	// No block count: the guess still leaves the table out.
+	if ram, _ := RAMFor(&gguf.Header{Arch: "qwen4exp"}, with(28_800_000_000), cpu); ram != 1350 {
+		t.Errorf("no layout: %d", ram)
 	}
 }
 

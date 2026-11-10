@@ -104,7 +104,8 @@ func For(h *gguf.Header, sizes map[string]int64, s protocol.Settings) Estimate {
 // the GPU and the KV cache of the blocks that stay on the CPU. That is token_embd (llama.cpp keeps the
 // input embedding in RAM; a tied output gets its own copy on the GPU, which For counts), the blocks
 // below the offloaded ones, the expert weights that n_cpu_moe keeps back, the output layer when
-// nothing is offloaded, and any other tensor. sizes are every part's tensors.
+// nothing is offloaded, and any other tensor, except a table the engine leaves on disk (OnDisk). sizes
+// are every part's tensors.
 //
 // The weights are mapped from the model file, not allocated, so they never hit the job's memory cap;
 // but when they do not fit in RAM the engine reads them from disk for every token and the host's PC
@@ -112,8 +113,10 @@ func For(h *gguf.Header, sizes map[string]int64, s protocol.Settings) Estimate {
 func RAMFor(h *gguf.Header, sizes map[string]int64, s protocol.Settings) (bytes int64, uncertain bool) {
 	nLayer := int(h.BlockCount)
 	if nLayer <= 0 {
-		for _, size := range sizes {
-			bytes += size
+		for name, size := range sizes {
+			if !OnDisk(h.Arch, name, size) {
+				bytes += size
+			}
 		}
 		return bytes, true
 	}
@@ -136,11 +139,31 @@ func RAMFor(h *gguf.Header, sizes map[string]int64, s protocol.Settings) (bytes 
 		if strings.HasPrefix(name, "output") && n > 0 {
 			continue // on the GPU, in For
 		}
+		if OnDisk(h.Arch, name, size) {
+			continue
+		}
 		bytes += size
 	}
 	all, uncertain := kvCache(h, s, 0)
 	gpu, _ := kvCache(h, s, min(start, nLayer))
 	return bytes + max(0, all-gpu), uncertain
+}
+
+// lazyTables are the tensors llama.cpp b12125 creates with TENSOR_READ_LAZY, by architecture:
+// src/models/qwen4exp.cpp's n-gram table (Qwen3.8-Flash-Next's "engram", 28.8 GB at IQ4_NL).
+var lazyTables = map[string]string{"qwen4exp": "per_layer_token_embd.weight"}
+
+// lazyMin is the size above which the engine's default lazy mode (LLAMA_LAZY_MODE_AUTO) reads such a
+// tensor lazily: llama_model_loader::lazy_read::add skips anything of 4 GiB or less.
+const lazyMin = 4 << 30
+
+// OnDisk reports a tensor the engine leaves on disk: it is mapped from the file but left out of the
+// load's prefetch, and each batch reads only the rows its tokens need (llama_prefetch_rows). The
+// default lazy mode is on whenever every device can map files, which a discrete NVIDIA GPU and the
+// CPU can; the agent never turns it or mmap off. It needs no RAM, only a disk fast enough for random
+// reads, and the rows used often stay in Windows' file cache when RAM is spare.
+func OnDisk(arch, name string, size int64) bool {
+	return lazyTables[arch] == name && size > lazyMin
 }
 
 // RAMBudget is what a load may keep in RAM on a PC with this much: RAM − max(6 GiB, 25 %), the hub's

@@ -81,6 +81,9 @@ type Config struct {
 	TuneLink func(*link.Config)
 	// GPUFree returns the free VRAM in bytes for the pre-load check (ruling B6); nil skips the check.
 	GPUFree func(ctx context.Context) (int64, error)
+	// RAMTotal is the PC's installed RAM in bytes for the RAM side of the pre-load check (ruling B76);
+	// 0 skips it.
+	RAMTotal int64
 	// KeepAwake is told whether Windows should be kept from sleeping on its own (§12.4); nil: never.
 	KeepAwake func(on bool)
 	// WakeCheck verifies an engine kept across a sleep (ruling B12); default: /health, then a
@@ -794,6 +797,10 @@ func (a *Agent) cmdLoad(s *link.Session, id string, args *protocol.LoadArgs, pau
 			a.cmdErr(s, id, protocol.ErrBadSetting, fe.Field, fe.Msg)
 			return
 		}
+		// RAM first: it depends on nothing loaded, and the VRAM check unloads the model that is in.
+		if a.checkRAM(s, id, l, args.Settings) {
+			return
+		}
 		var refused bool
 		if refused, needMB = a.checkVRAM(s, id, l, args.Settings); refused {
 			return
@@ -844,6 +851,25 @@ func (a *Agent) hashProgress(s *link.Session, id string) models.HashProgress {
 		}
 		_ = s.Send(&protocol.CmdProgress{ID: id, State: "running", Pct: &p, BytesDone: &d, BytesTotal: &t})
 	}
+}
+
+// checkRAM is the RAM side of the pre-load check (ruling B76): what stays out of the GPU, weights and
+// KV cache, must fit in the hub's RAM budget, RAM − max(6 GiB, 25 %). As in checkVRAM nothing is
+// adjusted, and an estimate on the unknown-layout fallback does not refuse. It reports whether the load
+// was refused.
+func (a *Agent) checkRAM(s *link.Session, id string, l *models.Loadable, st protocol.Settings) bool {
+	if a.cfg.RAMTotal <= 0 || !l.SizesOK {
+		return false
+	}
+	need, uncertain := fit.RAMFor(l.Header, l.Sizes, st)
+	needMB, budgetMB, fits := fit.CheckRAM(need, a.cfg.RAMTotal)
+	a.log.Info("pre-load RAM check", "need_mb", needMB, "budget_mb", budgetMB, "fits", fits, "unknown_layout", uncertain)
+	if fits || uncertain {
+		return false
+	}
+	_ = s.Send(&protocol.CmdErr{ID: id, Code: protocol.ErrInsufficientRAM, NeedMB: &needMB, FreeMB: &budgetMB,
+		Message: "not enough RAM for the part of the model that stays out of the GPU with these settings"})
+	return true
 }
 
 // checkVRAM is the pre-load check of ruling B6: the estimate for these settings, from the model's own

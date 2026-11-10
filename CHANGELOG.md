@@ -10,6 +10,7 @@ Add a section here for every release, newest first: scripts\build-release.ps1 re
 - A downloaded file that cannot be used now stops the download as soon as it arrives, not after every other file of the model is in, and the agent's log says why.
 - The check for whether a model fits in your graphics memory now counts every file of a model that comes in several files, not only the first.
 - The first load after the agent starts checks the model's files, which takes minutes for a large model. The hub now sees that work going on, so the load no longer runs out of time.
+- Before a load, the agent now also checks that the part of the model that stays out of your graphics card fits in your RAM. If it does not, the load is refused with the numbers, instead of the model running from the disk and slowing your whole PC down.
 
 ## 0.2.7
 

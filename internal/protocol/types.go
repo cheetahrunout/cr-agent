@@ -300,6 +300,7 @@ const (
 	ErrBadSetting       = "bad_setting"
 	ErrBadArgs          = "bad_args"
 	ErrInsufficientVRAM = "insufficient_vram"
+	ErrInsufficientRAM  = "insufficient_ram" // agent 0.2.8: the part that stays out of the GPU does not fit in RAM
 	ErrNoSpace          = "no_space"
 	ErrDenied           = "denied"
 	ErrDownloadFailed   = "download_failed"

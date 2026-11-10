@@ -182,7 +182,7 @@
       "type": "object", "additionalProperties": false, "required": ["v", "t", "id", "code"],
       "properties": {
         "v": { "const": 1 }, "t": { "const": "cmd.err" }, "id": { "$ref": "#/$defs/ulidId" },
-        "code": { "enum": ["bad_setting", "bad_args", "insufficient_vram", "no_space", "denied", "download_failed", "hash_mismatch", "not_found", "busy", "unsupported", "hub_too_old", "update_failed", "engine_failed", "cancelled"] },
+        "code": { "enum": ["bad_setting", "bad_args", "insufficient_vram", "insufficient_ram", "no_space", "denied", "download_failed", "hash_mismatch", "not_found", "busy", "unsupported", "hub_too_old", "update_failed", "engine_failed", "cancelled"] },
         "message": { "type": "string" }, "field": { "type": "string" }, "need_mb": { "type": "integer" }, "free_mb": { "type": "integer" }
       }
     },

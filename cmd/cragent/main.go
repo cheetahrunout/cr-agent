@@ -471,6 +471,7 @@ func (ap *app) start() error {
 
 	cfg := agent.Config{
 		Version: version, LlamaTag: llamaTag, SupportedArchs: enginelock.Pinned().Archs(), EngineDir: o.engine, ModelGrant: ap.modelGrant, ModelGranted: ap.recordGrant, ModelFolderCheck: ap.modelFolderCheck, MemLimit: memCap, LogicalCores: sys.Logical,
+		RAMTotal: int64(sys.RAMTotalMB) << 20, // the same figure hello reports as ram_mb, which the hub's budget uses
 		Log: log, Models: ap.mm, Store: st,
 		Hardware: func(ctx context.Context) protocol.Hardware {
 			h, err := hw.Report(ctx, ap.mm.Dir())

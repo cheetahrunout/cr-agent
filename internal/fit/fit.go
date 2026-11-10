@@ -100,6 +100,61 @@ func For(h *gguf.Header, sizes map[string]int64, s protocol.Settings) Estimate {
 	return e
 }
 
+// RAMFor is what a load keeps in RAM with these settings, in bytes: every weight that does not go to
+// the GPU and the KV cache of the blocks that stay on the CPU. That is token_embd (llama.cpp keeps the
+// input embedding in RAM; a tied output gets its own copy on the GPU, which For counts), the blocks
+// below the offloaded ones, the expert weights that n_cpu_moe keeps back, the output layer when
+// nothing is offloaded, and any other tensor. sizes are every part's tensors.
+//
+// The weights are mapped from the model file, not allocated, so they never hit the job's memory cap;
+// but when they do not fit in RAM the engine reads them from disk for every token and the host's PC
+// crawls. uncertain is as in For: the KV cache rests on the unknown-layout fallback.
+func RAMFor(h *gguf.Header, sizes map[string]int64, s protocol.Settings) (bytes int64, uncertain bool) {
+	nLayer := int(h.BlockCount)
+	if nLayer <= 0 {
+		for _, size := range sizes {
+			bytes += size
+		}
+		return bytes, true
+	}
+	n := nLayer + 1
+	if !s.GPULayers.All {
+		n = max(0, min(s.GPULayers.N, nLayer+1))
+	}
+	start := nLayer + 1 - n // blocks from start up are on the GPU; with n = 0 none are, nor is the output
+	cpuMoE := 0
+	if s.NCPUMoE != nil {
+		cpuMoE = *s.NCPUMoE
+	}
+	for name, size := range sizes {
+		if i, ok := blockOf(name); ok {
+			if i < start || (i < cpuMoE && strings.Contains(name, "_exps")) {
+				bytes += size
+			}
+			continue
+		}
+		if strings.HasPrefix(name, "output") && n > 0 {
+			continue // on the GPU, in For
+		}
+		bytes += size
+	}
+	all, uncertain := kvCache(h, s, 0)
+	gpu, _ := kvCache(h, s, min(start, nLayer))
+	return bytes + max(0, all-gpu), uncertain
+}
+
+// RAMBudget is what a load may keep in RAM on a PC with this much: RAM − max(6 GiB, 25 %), the hub's
+// own budget (hub/src/models/fit.ts), so a split the hub chose is judged by the same rule.
+func RAMBudget(total int64) int64 {
+	return max(0, total-max(6<<30, total/4))
+}
+
+// CheckRAM is the RAM side of the pre-load rule: the megabytes needed and allowed, and whether it fits.
+func CheckRAM(need, total int64) (needMB, budgetMB int64, ok bool) {
+	budget := RAMBudget(total)
+	return need >> 20, budget >> 20, need <= budget
+}
+
 // kvCache is the KV cache of the blocks from start up: n_head_kv(il) × (key_length + value_length) × bytes
 // per value × tokens, per block, as llama_kv_cache sizes it. uncertain is true when it rests on the
 // unknown-layout fallback, every layer full-width plus 20 % (§12.2).

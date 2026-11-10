@@ -74,6 +74,73 @@ func TestWhichLayersGoToTheGPU(t *testing.T) {
 	}
 }
 
+// What stays in RAM is the rest of the weights, and the KV cache of the blocks on the CPU.
+func TestWhatStaysInRAM(t *testing.T) {
+	h := &gguf.Header{BlockCount: 4, HeadCount: 4, HeadCountKV: 2, EmbeddingLength: 64, NVocab: 100}
+	sizes := map[string]int64{"token_embd.weight": 1000, "output.weight": 500, "output_norm.weight": 5, "rope_freqs.weight": 7}
+	for i := 0; i < 4; i++ {
+		b := "blk." + string(rune('0'+i))
+		sizes[b+".attn_q.weight"] = 100
+		sizes[b+".ffn_up_exps.weight"] = 300
+	}
+	var total int64
+	for _, n := range sizes {
+		total += n
+	}
+	// KV per block at 1024 tokens, f16: 2 heads × (16 + 16) × 2 bytes × 1024.
+	const kvBlock = 2 * 32 * 2 * 1024
+	cases := []struct {
+		layers protocol.GPULayers
+		moe    int
+		ram    int64
+	}{
+		{protocol.Layers(0), 0, total + 4*kvBlock},                   // all on the CPU, the output too
+		{protocol.Layers(1), 0, 1000 + 7 + 4*400 + 4*kvBlock},        // only the output on the GPU
+		{protocol.Layers(3), 0, 1000 + 7 + 2*400 + 2*kvBlock},        // the first two blocks stay
+		{protocol.AllLayers(), 0, 1000 + 7},                          // token_embd and the odd tensor only
+		{protocol.Layers(99), 0, 1000 + 7},                           //
+		{protocol.AllLayers(), 3, 1000 + 7 + 3*300},                  // the experts n_cpu_moe keeps back
+		{protocol.Layers(3), 3, 1000 + 7 + 2*400 + 300 + 2*kvBlock}, // blocks 0-1 whole, block 2's experts
+	}
+	for _, c := range cases {
+		s := settings(c.layers, 1024, "f16")
+		if c.moe > 0 {
+			s.NCPUMoE = &c.moe
+		}
+		ram, uncertain := RAMFor(h, sizes, s)
+		if ram != c.ram || uncertain {
+			t.Errorf("layers %+v moe %d: %d bytes in RAM (uncertain %v), want %d", c.layers, c.moe, ram, uncertain, c.ram)
+		}
+		// Every weight is in one place or the other (the output tensor is not tied here).
+		gpu := For(h, sizes, s)
+		kv, _ := kvCache(h, s, 0)
+		if gpu.Weights+ram-(kv-gpu.KV) != total {
+			t.Errorf("layers %+v moe %d: %d on the GPU and %d in RAM, of %d", c.layers, c.moe, gpu.Weights, ram-(kv-gpu.KV), total)
+		}
+	}
+	// No block count: everything counts, and the estimate is a guess.
+	if ram, uncertain := RAMFor(&gguf.Header{}, sizes, settings(protocol.AllLayers(), 1024, "f16")); ram != total || !uncertain {
+		t.Errorf("no layout: %d uncertain %v", ram, uncertain)
+	}
+}
+
+// The hub's budget: RAM − max(6 GiB, 25 %).
+func TestRAMBudget(t *testing.T) {
+	for _, c := range []struct{ total, budget int64 }{
+		{16 << 30, 10 << 30}, {24 << 30, 18 << 30}, {32 << 30, 24 << 30}, {128 << 30, 96 << 30}, {4 << 30, 0},
+	} {
+		if got := RAMBudget(c.total); got != c.budget {
+			t.Errorf("RAM %d GiB: budget %d GiB, want %d", c.total>>30, got>>30, c.budget>>30)
+		}
+	}
+	if need, budget, ok := CheckRAM(97<<30, 128<<30); ok || need != 97<<10 || budget != 96<<10 {
+		t.Errorf("97 GiB of 96: %d %d %v", need, budget, ok)
+	}
+	if _, _, ok := CheckRAM(96<<30, 128<<30); !ok {
+		t.Error("exactly the budget refused")
+	}
+}
+
 func TestCheck(t *testing.T) {
 	e := Estimate{Weights: 10 << 30, KV: 1 << 30, Compute: 512 << 20}
 	if need, free, ok := Check(e, 12<<30); !ok || need != (11<<30+1<<30)>>20 || free != 12<<10 {

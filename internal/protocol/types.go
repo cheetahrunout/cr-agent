@@ -190,6 +190,7 @@ type Hello struct {
 	Mode    string        `json:"mode,omitempty"`    // managed | connector
 	Runtime string        `json:"runtime,omitempty"` // native | container
 	Server  *ServerReport `json:"server,omitempty"`
+	Image   *ImageInfo    `json:"image,omitempty"` // container only (ruling B86)
 }
 
 // Limits are the hub's limits in welcome.

@@ -80,6 +80,7 @@ func (a *Agent) connectorHello() *protocol.Hello {
 	if a.cfg.LatestVerified != nil {
 		h.LatestVerified = a.cfg.LatestVerified()
 	}
+	a.containerHello(h)
 	return h
 }
 

@@ -20,7 +20,9 @@ func sample() *Record {
 			"3641ea2a54ab27b5b05be83ced35baaea0b89357564e0d9820dfe6a4a14153fb"}}}}
 }
 
-func keys(k *sign.Key) []trust.Key { return []trust.Key{{ID: k.ID, Public: k.Public, Status: "current"}} }
+func keys(k *sign.Key) []trust.Key {
+	return []trust.Key{{ID: k.ID, Public: k.Public, Status: "current"}}
+}
 
 func TestSignVerify(t *testing.T) {
 	key := sign.ThrowawayKey()

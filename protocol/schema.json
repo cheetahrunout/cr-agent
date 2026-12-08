@@ -132,6 +132,16 @@
 
     "machineMode": { "enum": ["managed", "connector"], "description": "proto 1.1 (ruling B88): a connector relays to its host's own llama-server; absent means managed" },
     "runtime": { "enum": ["native", "container"], "description": "proto 1.1 (ruling B86): whether the agent runs in a container" },
+    "image": {
+      "description": "ruling B86: the image a container agent runs, as its compose file names it by digest, and whether that digest matched a signed image record (image.json) the agent verified with its compiled-in release key",
+      "type": "object", "additionalProperties": false,
+      "required": ["digest", "version", "verified"],
+      "properties": {
+        "digest": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+        "version": { "$ref": "#/$defs/semver" },
+        "verified": { "type": "boolean" }
+      }
+    },
     "serverModel": {
       "type": "object", "additionalProperties": false,
       "required": ["model_id", "state", "ctx", "vision"],
@@ -183,7 +193,8 @@
         "mode": { "$ref": "#/$defs/machineMode" },
         "runtime": { "$ref": "#/$defs/runtime" },
         "server": { "$ref": "#/$defs/server" },
-        "engines": { "type": "array", "items": { "$ref": "#/$defs/engineInfo" }, "maxItems": 4, "description": "1.2 draft: absent means llama only" }
+        "engines": { "type": "array", "items": { "$ref": "#/$defs/engineInfo" }, "maxItems": 4, "description": "1.2 draft: absent means llama only" },
+        "image": { "$ref": "#/$defs/image" }
       }
     },
     "welcome": {
@@ -253,7 +264,7 @@
       "type": "object", "additionalProperties": false, "required": ["v", "t", "id", "code"],
       "properties": {
         "v": { "const": 1 }, "t": { "const": "cmd.err" }, "id": { "$ref": "#/$defs/ulidId" },
-        "code": { "enum": ["bad_setting", "bad_args", "insufficient_vram", "insufficient_ram", "no_space", "denied", "download_failed", "hash_mismatch", "not_found", "busy", "unsupported", "hub_too_old", "update_failed", "engine_failed", "cancelled", "engine_unavailable"] },
+        "code": { "enum": ["bad_setting", "bad_args", "insufficient_vram", "insufficient_ram", "no_space", "denied", "download_failed", "hash_mismatch", "not_found", "busy", "unsupported", "hub_too_old", "update_failed", "engine_failed", "cancelled", "engine_unavailable", "update_by_host"] },
         "message": { "type": "string" }, "field": { "type": "string" }, "need_mb": { "type": "integer" }, "free_mb": { "type": "integer" }
       }
     },

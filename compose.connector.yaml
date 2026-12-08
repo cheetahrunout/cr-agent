@@ -1,0 +1,47 @@
+# CR Agent as a connector (ruling B88): your own llama-server, and the agent beside it relaying the hub's requests to it.
+# Read docs/connector.md first. The agent needs no GPU, no model folder and no privileges: only its state volume and the
+# network to reach your server and the hub.
+#
+# Put the image's digest in .env beside this file (CR_IMAGE_DIGEST=sha256:...), and start once with a pairing code:
+#   CR_PAIR_CODE=K7M2-9QWD-X3 docker compose -f compose.connector.yaml up -d
+
+name: cr-connector
+
+services:
+  llama:                         # your own server: your image, your flags, your hardware. Never publish its port.
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda   # pin it by digest too
+    command: ["--host", "0.0.0.0", "--port", "8080", "-m", "/models/your-model.gguf", "--alias", "your-model",
+              "-c", "32768", "-np", "2", "--api-key-file", "/run/secrets/llama_key"]
+    gpus: all
+    volumes: ["/srv/models:/models:ro"]
+    secrets: [llama_key]
+    restart: unless-stopped
+
+  cr-agent:                      # talks to the hub, holds the machine key, runs no model code
+    image: ghcr.io/cheetahrunout/cr-agent@${CR_IMAGE_DIGEST:?set CR_IMAGE_DIGEST in .env to the digest of the release image}
+    command: ["run", "--no-tray"]
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    user: "65532"
+    environment:
+      CR_SERVER: "llama:8080"                       # host:port of your server, and nothing else
+      CR_SERVER_KEY_FILE: /run/secrets/llama_key    # leave out, with the secrets, for a server without a key
+      CR_PAIR_CODE: "${CR_PAIR_CODE:-}"
+      CR_IMAGE_DIGEST: "${CR_IMAGE_DIGEST}"
+    secrets: [llama_key]
+    volumes: ["cr-agent-state:/data"]
+    depends_on: [llama]
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/cragent", "status", "--health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+secrets:
+  llama_key:
+    file: ./llama_key.txt        # one line: the key your server takes
+
+volumes:
+  cr-agent-state:

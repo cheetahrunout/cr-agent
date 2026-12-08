@@ -17,6 +17,12 @@ type Archive struct {
 	SHA256 string `json:"sha256"`
 }
 
+// Platform is a build of the pinned tag for another platform than Windows.
+type Platform struct {
+	Platform string    `json:"platform"`
+	Archives []Archive `json:"archives"`
+}
+
 // Lock is engine.lock.
 type Lock struct {
 	Tag         string    `json:"llama_tag"`
@@ -32,6 +38,9 @@ type Lock struct {
 	// floor that refuses stays MinDriver.
 	MinDriver    string `json:"min_driver"`
 	MinDriverPTX string `json:"min_driver_ptx"`
+	// Linux is the same tag's Linux build, for the container image (ruling B86): upstream's own tar.gz archives with their
+	// SHA-256, checked by scripts/build-image.ps1 and again inside the image build. The Windows agent does not read it.
+	Linux *Platform `json:"linux,omitempty"`
 
 	allow []*regexp.Regexp
 	archs []string
@@ -64,6 +73,9 @@ func Parse(lock []byte, archs, pres string) (*Lock, error) {
 			return nil, fmt.Errorf("engine.lock: bad archive entry %q", a.Name)
 		}
 	}
+	if err := l.Linux.check(l.Tag); err != nil {
+		return nil, err
+	}
 	for _, d := range []string{l.MinDriver, l.MinDriverPTX} {
 		if d != "" && driverParts(d) == nil {
 			return nil, fmt.Errorf("engine.lock: bad driver version %q", d)
@@ -87,6 +99,26 @@ func Parse(lock []byte, archs, pres string) (*Lock, error) {
 		return nil, err
 	}
 	return &l, nil
+}
+
+// check: the Linux part names linux-amd64 and only upstream's tar.gz archives of the same tag, each with its SHA-256.
+func (p *Platform) check(tag string) error {
+	if p == nil {
+		return nil
+	}
+	if p.Platform != "linux-amd64" {
+		return fmt.Errorf("engine.lock: linux platform %q", p.Platform)
+	}
+	if len(p.Archives) == 0 || len(p.Archives) > 4 {
+		return fmt.Errorf("engine.lock: linux archives missing or too many")
+	}
+	for _, a := range p.Archives {
+		if !strings.HasSuffix(a.Name, ".tar.gz") || !strings.Contains(a.Name, "-"+tag+"-") || strings.ContainsAny(a.Name, `/\`) ||
+			strings.HasPrefix(a.Name, ".") || !reSHA.MatchString(a.SHA256) {
+			return fmt.Errorf("engine.lock: bad linux archive entry %q", a.Name)
+		}
+	}
+	return nil
 }
 
 // list reads a generated list: one name a line, "#" comments, and the tag it was made for in the text.

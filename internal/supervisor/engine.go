@@ -124,9 +124,9 @@ func Start(ctx context.Context, c Config) (*Engine, error) {
 	if err != nil {
 		return nil, err
 	}
-	exe := filepath.Join(dir, "llama-server.exe")
+	exe := filepath.Join(dir, engineExe)
 	if st, err := os.Stat(exe); err != nil || st.IsDir() {
-		return nil, fmt.Errorf("llama-server.exe not found in %s", dir)
+		return nil, fmt.Errorf("%s not found in %s", engineExe, dir)
 	}
 	key := randHex(32)
 	l := Launch{ModelPath: c.ModelPath, Alias: c.Alias, APIKey: key, Settings: c.Settings}
@@ -285,7 +285,7 @@ func ProbeCUDA(engineDir string) (bool, error) {
 	if err := prepareSandbox(dir, "", "", nil); err != nil {
 		return false, nil
 	}
-	p, err := spawn(spawnOptions{Exe: filepath.Join(dir, "llama-server.exe"), Args: []string{"--list-devices"}, Dir: dir, Level: LevelAppContainer})
+	p, err := spawn(spawnOptions{Exe: filepath.Join(dir, engineExe), Args: []string{"--list-devices"}, Dir: dir, Level: LevelAppContainer})
 	if errors.Is(err, ErrSandboxUnavailable) {
 		return false, nil
 	}

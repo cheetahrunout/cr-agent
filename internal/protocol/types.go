@@ -248,6 +248,7 @@ type Hello struct {
 	Server  *ServerReport `json:"server,omitempty"`
 	// Engines is every engine the agent has (protocol 1.2 draft, rulings B85 and B89); absent means llama only.
 	Engines []EngineInfo `json:"engines,omitempty"`
+	Image   *ImageInfo   `json:"image,omitempty"` // container only (ruling B86)
 }
 
 // Limits are the hub's limits in welcome.

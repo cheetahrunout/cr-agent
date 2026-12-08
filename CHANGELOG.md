@@ -24,6 +24,10 @@ Add a section here for every release, newest first: scripts\build-release.ps1 re
 - Strata runs in the same sandbox as llama.cpp, behind a small bridge of CR Agent's own. It loads only the files of its pack that this version lists, each checked by size and hash, and reads experts from your drive never: a load that would is refused.
 - Up to 4 people can share a model on Strata as on llama.cpp. Strata drafts ahead only for one person, and the hub is told so.
 - About shows both engines and their versions, whether Strata is on, and which engine the loaded model runs on.
+- On Linux, CR Agent now also hosts models itself, in two containers made from one image: the agent, which talks to the hub and holds the machine key, and the engine, which has the graphics card and no network, no key, a read-only file system and no privileges. If the agent stops, the model stops. Start them with the compose file described in docs/docker.md. NVIDIA cards only.
+- In a container, what the tray does on Windows is a command you run in the agent's container: cragent status, pair, unpair, approvals, approve, deny, models scan, models add, hf-token, pause and resume. A download from a publisher outside the built-in list waits 10 minutes for cragent approve, as the tray's dialog does, and the hub can never answer it.
+- A container never updates itself. Once a day the agent checks the signed record of the newest image, and cragent status shows its digest and how to move to it. If the hub asks a container to update, the agent answers that its host pulls the new image.
+- Docker Desktop on Windows can run the containers, but the Windows agent stays the better choice there: models must be copied into Docker's own disk, which does not give the space back, and Docker gets half your RAM unless you raise it.
 
 ## 0.2.8
 

@@ -57,7 +57,12 @@ func neverHealthy() bool { return sabotage == "unhealthy-"+version }
 // llamaTag is the pinned llama.cpp build, from engine.lock.
 var llamaTag = enginelock.Pinned().Tag
 
-func main() { os.Exit(run()) }
+func main() {
+	if code, ok := subcommand(os.Args[1:]); ok { // Linux: cragent <command>, answered by the running agent (local.go)
+		os.Exit(code)
+	}
+	os.Exit(run())
+}
 
 func env(name, def string) string {
 	if v := os.Getenv(name); v != "" {
@@ -528,7 +533,7 @@ func (ap *app) start() error {
 	case debugBuild && o.approve == "allow":
 		approver = allowAll{}
 	case debugBuild && o.approve == "deny":
-	case !o.noTray:
+	case !o.noTray || localControl: // without a tray, the control socket answers on Linux (ruling B86)
 		ap.q = approve.New(ap.tr.Notify, ap.requestRefresh)
 		approver = ap.q
 	}
@@ -624,6 +629,7 @@ func (ap *app) start() error {
 		cfg.EngineDir = layout.EngineDir(ap.root, llamaTag)
 	}
 	cfg.Strata = ap.strataConfig()
+	ap.platformConfig(&cfg)
 	// Whatever a model left in the container's profile between loads goes now, before any engine runs.
 	supervisor.ScopeContainer(st.Dir())
 	if err := supervisor.ResetSandbox(); err != nil {
@@ -655,6 +661,7 @@ func (ap *app) run(cfg agent.Config) {
 		go ap.pollLatest()
 	}
 	go ap.refreshLoop()
+	ap.platformRun()
 	if stopWatch, err := power.Watch(func(e power.Event) {
 		if e == power.Suspend {
 			ap.a.Suspend()
@@ -730,6 +737,7 @@ func (ap *app) startConnector(addr, keyFile string) error {
 		cfg.Updater, cfg.RolledBack = up, up.RolledBack
 		cfg.Restart = func() { ap.exit(layout.ExitRestart) }
 	}
+	ap.platformConfig(&cfg)
 	ap.a = agent.New(cfg)
 	ap.aRef.Store(ap.a)
 	ap.run(cfg)
@@ -1264,38 +1272,19 @@ func (ap *app) setToken() {
 	if !ok {
 		return
 	}
+	// The tray and the command line (local.go) share what follows.
 	if tok == "" {
-		if err := ap.st.DeleteSecret(store.SecretHFToken); err != nil {
-			ui.Error("The token could not be removed.")
+		if err := ap.clearHFToken(); err != nil {
+			ui.Error(err.Error())
 			return
 		}
-		ap.mu.Lock()
-		ap.hfToken, ap.hfState = "", hf.TokenAbsent
-		ap.mu.Unlock()
-		ap.requestRefresh()
 		ui.Info("The Hugging Face token was removed from this PC.")
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	state, err := ap.hf.CheckToken(ctx, tok)
-	switch {
-	case err != nil:
-		ui.Error("Hugging Face could not be reached to check the token. Nothing was saved.")
-		return
-	case state == hf.TokenInvalid:
-		ui.Error("Hugging Face did not accept that token. Nothing was saved.")
+	if err := ap.saveHFToken(context.Background(), tok); err != nil {
+		ui.Error(err.Error())
 		return
 	}
-	if err := ap.st.WriteSecret(store.SecretHFToken, []byte(tok)); err != nil {
-		ui.Error("The token could not be saved on this PC.")
-		return
-	}
-	ap.mu.Lock()
-	ap.hfToken, ap.hfState = tok, hf.TokenPresent
-	ap.mu.Unlock()
-	ap.log.Info("hugging face token saved") // never the token
-	ap.requestRefresh()
 	ui.Info("The token was saved on this PC. It is sent only to huggingface.co, never to the hub.")
 }
 

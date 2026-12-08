@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build !windows && !linux
 
 package supervisor
 
@@ -59,3 +59,6 @@ func IsOwnModelFolder(string, string) bool { return false }
 func CanEngineRead(string) bool { return false }
 
 func (p *proc) PeakMemory() uint64 { return 0 }
+
+// engineExe is the engine's file name in its folder.
+const engineExe = "llama-server.exe"

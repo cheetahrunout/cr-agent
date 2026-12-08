@@ -21,5 +21,18 @@
     "^\\S+ E (srv\\s+|cmn\\s+)?(load_model|server_run_i|common_init_|llama_model_load|llama_model_load_from_file_impl|llama_init_from_model|gguf_init_from_reader): ",
     "^\\S+ E (ggml_backend_cuda\\w*|ggml_backend_buft\\w*|ggml_cuda\\w*|ggml_gallocr\\w*|alloc_tensor_range): ",
     "^CUDA error: "
-  ]
+  ],
+  "linux": {
+    "platform": "linux-amd64",
+    "archives": [
+      {
+        "name": "llama-b13056-bin-ubuntu-cuda-13.5-x64.tar.gz",
+        "sha256": "b89d95db93127128f8b74ce5fa1f7a3fcbe0b2386e8e1e3cb844fc76c0b00a20"
+      },
+      {
+        "name": "cudart-llama-b13056-bin-ubuntu-cuda-13.5-x64.tar.gz",
+        "sha256": "3641ea2a54ab27b5b05be83ced35baaea0b89357564e0d9820dfe6a4a14153fb"
+      }
+    ]
+  }
 }

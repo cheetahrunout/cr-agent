@@ -118,8 +118,11 @@ type Config struct {
 	// Connector, when set, is the host's own llama-server (ruling B88): connector mode. The host chose it on the PC (CR_SERVER
 	// or the tray); nothing from the hub reaches it. Start, the model folder, the hardware scan and the idle rules are not used.
 	Connector *connector.Server
-	// Runtime is hello's runtime in connector mode: native or container (ruling B86). Default native.
+	// Runtime is hello's runtime: native or container (ruling B86). Default native. In a container hello also carries the
+	// image, and the hub's update is answered update_by_host.
 	Runtime string
+	// Image is hello.image in a container: the image the compose file names and whether a signed record matched it.
+	Image func() *protocol.ImageInfo
 	// LoadDeadline bounds a model switch on a router-mode server (ruling B28: 5 min, as a managed load).
 	LoadDeadline time.Duration
 	// Strata is the second engine where this build has it (rulings B85 and B89, strata.go); nil: llama.cpp only.
@@ -491,6 +494,7 @@ func (a *Agent) Hello() *protocol.Hello {
 		h.ModelID = a.loadedID
 		h.SettingsInUse = a.settings
 	}
+	a.containerHello(h)
 	return h
 }
 
@@ -751,6 +755,10 @@ func (a *Agent) handleCmd(s *link.Session, c *protocol.Cmd) {
 // cmdUpdate runs update{version} (ruling B23). The hub names only the version; the updater builds
 // every URL itself and verifies the signed manifest before it fetches anything else.
 func (a *Agent) cmdUpdate(s *link.Session, id, version string) {
+	if a.inContainer() {
+		a.cmdErr(s, id, protocol.ErrUpdateByHost, "", updateMessage)
+		return
+	}
 	if a.cfg.Updater == nil {
 		a.cmdErr(s, id, protocol.ErrUnsupported, "", "this copy of the agent was not installed by the installer")
 		return

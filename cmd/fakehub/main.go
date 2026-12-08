@@ -55,7 +55,8 @@ func main() {
 	modelID := flag.String("model-id", "smollm2-360m-q8_0", "model id the hub uses")
 	cancelAfter := flag.Duration("cancel-after", time.Second, "cancel the stream this long after the first token")
 	slow := flag.Duration("chunk-delay", 0, "delay per 64 KiB chunk of the download (to watch progress)")
-	scenario := flag.String("scenario", "full", "full: the whole path with a download; load: only load the agent's local --model with the settings below; update: the release dry run")
+	scenario := flag.String("scenario", "full", "full: the whole path with a download; load: only load the agent's local --model with the settings below; update: the release dry run; container: the container host's proof (container.go)")
+	hold := flag.Bool("hold", false, "scenario container: keep the model loaded after the first chat")
 	releases := flag.String("releases", "", "scenario update: the folder with v<version>/ release folders")
 	releaseAddr := flag.String("release-addr", "127.0.0.1:9002", "scenario update: listen address of the stand-in for the GitHub release downloads")
 	gpuLayers := flag.Int("gpu-layers", -1, "scenario load: layers on the GPU (-1 = all)")
@@ -124,6 +125,10 @@ func main() {
 			gpuLayers: *gpuLayers, ctx: *ctxSize, threads: *threads}
 		if *scenario == "load" {
 			done <- loadOnly(r.Context(), c, a)
+			return
+		}
+		if *scenario == "container" {
+			done <- containerScenario(r.Context(), c, a, *hold)
 			return
 		}
 		done <- script(r.Context(), c, a)

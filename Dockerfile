@@ -1,12 +1,21 @@
-# CR Agent in a container, for connector mode (ruling B88): the agent beside the host's own llama-server. It holds the
-# machine key and relays the hub's requests to the one server CR_SERVER names; it runs no model code, so it needs no GPU,
-# no model folder and no privileges. The full container of step 7b adds an engine service to this same image.
+# CR Agent for Linux, as one image for both services of the container host (ruling B86, decision 3) and for the connector
+# (ruling B88):
 #
-# Both bases are pinned by the digest of their multi-platform index, read from the registries on 2026-12-08 and checked
-# against the SHA-256 of the index itself. Change a digest only to one read and checked the same way.
+#   cragent   the agent: talks to the hub, holds the machine key, runs no model code (compose service "agent")
+#   crengine  the engine service's runner: starts only the pinned llama-server, on the agent's typed requests, in a container
+#             with the GPU and no network, no key, a read-only root and no capabilities (compose service "engine")
+#   /opt/cr/engine/<tag>/  the pinned llama.cpp build for Linux, unpacked from upstream's own archives after their SHA-256
+#             was checked against engine.lock
 #
-# Build (on the owner's PC, never in CI that holds no key): docker build --build-arg VERSION=0.2.9 -t cr-agent .
-# The image is trusted by its digest in the compose file (docs/connector.md); there is no self-update inside it.
+# Build it with scripts/build-image.ps1, which checks the engine archives first, has Microsoft Defender scan everything the
+# image packs, and writes the unsigned image.json for the owner to sign. It never pushes. By hand:
+#
+#   docker build --platform linux/amd64 --build-context engine=<folder with the two .tar.gz> --build-arg VERSION=0.2.9 -t cr-agent .
+#
+# Every base is pinned by the digest of its multi-platform index, read from Docker Hub and checked against the index itself.
+# Change a digest only to one read and checked the same way.
+#   golang:1.24.13-bookworm  sha256:1a6d4452c65dea36aac2e2d606b01b4a029ec90cc1ae53890540ce6173ea77ac (2026-12-08)
+#   ubuntu:24.04             sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 (2026-12-08, the trial's)
 
 FROM golang:1.24.13-bookworm@sha256:1a6d4452c65dea36aac2e2d606b01b4a029ec90cc1ae53890540ce6173ea77ac AS build
 WORKDIR /src
@@ -14,18 +23,39 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
 ARG VERSION=0.2.9
-# A static release build for linux-amd64, the one Linux platform hello names. The release build accepts only the
-# production hub and starts only with a production release key compiled in, as on Windows.
-RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /out/cragent ./cmd/cragent \
- && mkdir -p /out/data
+# TAGS=debug makes the debug image of the local proofs (a local hub, the test key, fakehub): never published.
+ARG TAGS=
+ENV CGO_ENABLED=0 GOOS=linux GOARCH=amd64
+RUN mkdir -p /out/bin \
+ && go build -trimpath -tags "${TAGS}" -ldflags "-s -w -X main.version=${VERSION}" -o /out/bin/cragent ./cmd/cragent \
+ && go build -trimpath -tags "${TAGS}" -ldflags "-s -w" -o /out/bin/crengine ./cmd/crengine \
+ && if [ "${TAGS}" = "debug" ]; then go build -trimpath -tags debug -ldflags "-s -w" -o /out/bin/fakehub ./cmd/fakehub; fi
+# The engine archives come from the build context named "engine"; the lock compiled into the tool decides what is accepted.
+RUN --mount=type=bind,from=engine,target=/dl go run ./tools/unpackengine -dl /dl -out /out/engine
+# libgomp: every CPU backend of the engine and libllama-server-impl.so need it (docs/container-findings.md, section 2). It is
+# taken from this pinned Debian image (GCC 12, which has every GOMP and OMP version the engine asks for), so nothing is
+# fetched from a package archive.
+RUN mkdir -p /out/lib && cp /usr/lib/x86_64-linux-gnu/libgomp.so.1.0.0 /out/lib/
 
-# distroless static, nonroot: no shell, no package manager, user 65532.
-FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
-COPY --from=build /out/cragent /cragent
-# The state folder: config.json, the machine key (a file of mode 0600) and the logs. Owned by the agent's user, so a named
-# volume mounted here starts out writable by it.
-COPY --from=build --chown=65532:65532 /out/data /data
-ENV CRAGENT_HOME=/data CR_RUNTIME=container
+# What the image packs, for the Defender scan before the image is built (scripts/build-image.ps1 exports this stage).
+FROM scratch AS pack
+COPY --from=build /out/ /
+
+FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
+ARG ENGINE_TAG=b13056
+COPY --from=build /out/lib/libgomp.so.1.0.0 /usr/lib/x86_64-linux-gnu/
+COPY --from=build /out/bin/ /usr/local/bin/
+COPY --from=build /out/engine/ /opt/cr/engine/${ENGINE_TAG}/
+# One fixed non-root user for both services (65532, as the connector image had). The three folders the services write are
+# its own, so the named volumes mounted there start out writable by it: /run/cr (the sockets), /data (the agent's state),
+# /models (written by the agent, mounted read-only into the engine). Nothing else in the image is writable by it.
+RUN ln -s libgomp.so.1.0.0 /usr/lib/x86_64-linux-gnu/libgomp.so.1 && ldconfig \
+ && test -x /opt/cr/engine/${ENGINE_TAG}/llama-server \
+ && useradd --uid 65532 --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin cr \
+ && mkdir -p /run/cr /data /models \
+ && chown 65532:65532 /run/cr /data /models && chmod 0700 /run/cr /data && chmod 0755 /models
+ENV CRAGENT_HOME=/data CR_RUNTIME=container CR_SOCKET_DIR=/run/cr LANG=C.UTF-8
 USER 65532:65532
-VOLUME ["/data"]
-ENTRYPOINT ["/cragent", "--no-tray"]
+WORKDIR /data
+ENTRYPOINT ["/usr/local/bin/cragent"]
+CMD ["run", "--no-tray", "--models-dir", "/models"]

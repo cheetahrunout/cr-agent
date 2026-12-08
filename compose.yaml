@@ -1,0 +1,70 @@
+# CR Agent as a container host (ruling B86): two services from one image. Read docs/docker.md first.
+#
+#   agent   talks to the hub, holds the machine key, runs no model code; network, no GPU
+#   engine  runs the model: the GPU, and no network, no key, a read-only root, no capabilities, the models read-only
+#
+# Put the image's digest in a file named .env beside this one (one line: CR_IMAGE_DIGEST=sha256:...). Take it from the output
+# of `docker compose exec agent cragent status`, which prints only a digest the agent verified against the release key, or
+# from the release notes. The image is pinned by that digest, never by a tag: a tag can be moved.
+#
+# First start, with a pairing code from the hub's Add a machine (it lasts 10 minutes and is used once):
+#   CR_PAIR_CODE=K7M2-9QWD-X3 docker compose up -d
+# Then: docker compose exec agent cragent status
+
+name: cr-agent
+
+x-image: &image ghcr.io/cheetahrunout/cr-agent@${CR_IMAGE_DIGEST:?set CR_IMAGE_DIGEST in .env to the digest of the release image}
+
+x-locked: &locked
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  user: "65532:65532"           # the one user of both services, the owner of /run/cr in the image
+  restart: unless-stopped
+
+services:
+  agent:
+    <<: *locked
+    image: *image
+    command: ["run", "--no-tray", "--models-dir", "/models"]
+    environment:
+      CR_PAIR_CODE: "${CR_PAIR_CODE:-}"        # used once; with a key in the state volume it is ignored
+      CR_IMAGE_DIGEST: "${CR_IMAGE_DIGEST}"    # so the agent can say whether the image it runs is a signed one
+    volumes:
+      - state:/data                 # config.json, the machine key (a file of mode 0600), logs: in this service only
+      - models:/models              # the agent downloads and imports models here
+      - sock:/run/cr                # the runner's socket and the engine's socket
+    # secrets: [hf_token]           # optional: a Hugging Face token for gated models (see the end of this file)
+    depends_on: [engine]
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/cragent", "status", "--health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    stop_grace_period: 20s
+
+  engine:
+    <<: *locked
+    image: *image
+    entrypoint: ["/usr/local/bin/crengine"]
+    command: []
+    network_mode: none              # no network at all: only the loopback interface
+    gpus: all                       # Docker Desktop on Windows passes all cards or none
+    # environment:
+    #   CUDA_VISIBLE_DEVICES: "0"   # one card of several: honoured inside the container
+    volumes:
+      - models:/models:ro           # read-only: the engine can read models and change nothing
+      - sock:/run/cr
+    stop_grace_period: 10s
+
+volumes:
+  state:
+  models:
+  sock:
+
+# For gated models on Hugging Face, put your token in hf_token.txt beside this file (one line), then uncomment these lines
+# and the secrets line of the agent. The token goes only to huggingface.co, never to the hub and never into the engine.
+# secrets:
+#   hf_token:
+#     file: ./hf_token.txt

@@ -122,6 +122,8 @@ type Config struct {
 	Runtime string
 	// LoadDeadline bounds a model switch on a router-mode server (ruling B28: 5 min, as a managed load).
 	LoadDeadline time.Duration
+	// Strata is the second engine where this build has it (rulings B85 and B89, strata.go); nil: llama.cpp only.
+	Strata *StrataConfig
 }
 
 // Updater is the part of internal/updater the agent uses.
@@ -143,6 +145,7 @@ type Agent struct {
 	state             string
 	engine            Engine
 	loadedID          string
+	engineID          string // the engine of loadedID: llama or strata (protocol 1.2 draft)
 	settings          *protocol.Settings
 	engineErr         string
 	lastDisc          string
@@ -420,9 +423,9 @@ func (a *Agent) target(modelID string) (string, string, string, bool) {
 // An agent without it refuses parallel != 1.
 func (a *Agent) capabilities() []string {
 	if a.cfg.Models != nil {
-		return []string{"config", "inspect", "parallel"}
+		return []string{"config", "inspect", "parallel", "engines"}
 	}
-	return []string{"config", "parallel"}
+	return []string{"config", "parallel", "engines"}
 }
 
 func (a *Agent) localModels() ([]protocol.LocalModel, []protocol.Job) {
@@ -475,6 +478,9 @@ func (a *Agent) Hello() *protocol.Hello {
 		LastDisconnectReason: a.lastDisc,
 		LocalPause:           a.paused,
 	}
+	a.mu.Unlock()
+	h.Engines = a.engines() // reads the agent's state itself
+	a.mu.Lock()
 	if a.cfg.HFToken != nil {
 		h.HFToken = a.cfg.HFToken()
 	}
@@ -615,6 +621,14 @@ func (a *Agent) handleCmd(s *link.Session, c *protocol.Cmd) {
 	}
 	switch args := c.Args.(type) {
 	case *protocol.LoadArgs:
+		if args.Settings.EngineID() == protocol.EngineStrata {
+			if paused {
+				a.cmdErr(s, c.ID, protocol.ErrBusy, "", "the host paused this PC")
+				return
+			}
+			a.cmdLoadStrata(s, c.ID, args)
+			return
+		}
 		a.cmdLoad(s, c.ID, args, paused)
 
 	case *protocol.DownloadArgs:
@@ -886,6 +900,7 @@ func (a *Agent) cmdLoad(s *link.Session, id string, args *protocol.LoadArgs, pau
 		}
 		path = l.Path
 		lim.NLayer, lim.NCtxTrain = int(l.Header.BlockCount), int(l.Header.ContextLength)
+		lim.Model, lim.NextN = true, int(l.Header.NextNLayers)
 		if fe := supervisor.CheckSettings(args.Settings, lim); fe != nil { // now against the model's own header
 			a.log.Warn("load refused", "id", id, "field", fe.Field)
 			a.cmdErr(s, id, protocol.ErrBadSetting, fe.Field, fe.Msg)
@@ -1059,13 +1074,19 @@ func (a *Agent) endLoad() {
 
 // loadHeld is Load for a caller that holds the load slot.
 func (a *Agent) loadHeld(ctx context.Context, modelID, path string, st protocol.Settings) (map[string]any, error) {
+	return a.loadEngine(ctx, modelID, path, st, nil)
+}
+
+// loadEngine starts an engine for a caller that holds the load slot: llama-server on path, or Strata with its launch.
+func (a *Agent) loadEngine(ctx context.Context, modelID, path string, st protocol.Settings, strata *supervisor.StrataLaunch) (map[string]any, error) {
 	a.mu.Lock()
 	if a.paused || a.sleeping { // paused or put to sleep during the first load's hash
 		a.mu.Unlock()
 		return nil, errBusy
 	}
 	old := a.engine
-	a.engine, a.state, a.settings, a.engineErr, a.loadedID = nil, protocol.EngineLoading, &st, "", modelID
+	inUse := settingsInUse(st)
+	a.engine, a.state, a.settings, a.engineErr, a.loadedID, a.engineID = nil, protocol.EngineLoading, &inUse, "", modelID, st.EngineID()
 	a.mu.Unlock()
 	a.sendStatus(false)
 	if old != nil {
@@ -1074,8 +1095,12 @@ func (a *Agent) loadHeld(ctx context.Context, modelID, path string, st protocol.
 	// The load continues even if the socket drops (long jobs are agent-owned, ruling B3).
 	lctx := context.WithoutCancel(ctx)
 
-	if a.cfg.EngineCheck != nil {
-		if err := a.cfg.EngineCheck(); err != nil { // the engine files are not the signed ones: never run them
+	check := a.cfg.EngineCheck
+	if strata != nil {
+		check = a.strataCheck
+	}
+	if check != nil {
+		if err := check(); err != nil { // the engine files are not the signed ones: never run them
 			a.mu.Lock()
 			a.state, a.engineErr, a.settings, a.loadedID = protocol.EngineError, "engine_files_changed", nil, ""
 			a.mu.Unlock()
@@ -1105,13 +1130,16 @@ func (a *Agent) loadHeld(ctx context.Context, modelID, path string, st protocol.
 	a.mu.Unlock()
 	sc := supervisor.Config{EngineDir: a.cfg.EngineDir, ModelPath: path, Alias: modelID,
 		Settings: st, Level: level, GPUSelect: gpuSelect, MemLimit: a.cfg.MemLimit, Log: a.log}
+	if strata != nil {
+		sc.Engine, sc.Strata, sc.ModelPath = protocol.EngineStrata, strata, strata.Model
+	}
 	if a.cfg.ModelGrant != nil {
 		sc.ModelGrant = a.cfg.ModelGrant()
 	}
 	sc.OnGrant = a.cfg.ModelGranted
 	t0 := time.Now()
 	eng, err := a.cfg.Start(lctx, sc)
-	wantGPU := st.GPULayers.All || st.GPULayers.N > 0
+	wantGPU := st.GPULayers.All || st.GPULayers.N > 0 || strata != nil
 	failure := EngineFailed
 	// The offer to leave the AppContainer. A load's settings come from the hub and a model can crash on
 	// purpose, so only the agent's own probe may raise it. Below the AppContainer nothing is left to offer.
@@ -1119,7 +1147,8 @@ func (a *Agent) loadHeld(ctx context.Context, modelID, path string, st protocol.
 	// integrity (no probe) an engine with no CUDA context.
 	probed, noDevice := false, false
 	probeForOffer := func() {
-		if level != supervisor.LevelAppContainer || a.cfg.ProbeCUDA == nil {
+		// A failed Strata start says nothing of llama.cpp's sandbox: Strata never runs at low integrity, so no offer.
+		if level != supervisor.LevelAppContainer || a.cfg.ProbeCUDA == nil || strata != nil {
 			return
 		}
 		found, perr := a.cfg.ProbeCUDA()
@@ -1142,7 +1171,7 @@ func (a *Agent) loadHeld(ctx context.Context, modelID, path string, st protocol.
 		a.setSandboxResult("failed: the engine did not start at " + level.String())
 		probeForOffer()
 	case wantGPU && a.cfg.GPUInUse != nil:
-		ok, cerr := a.cfg.GPUInUse(lctx, eng.PID())
+		ok, cerr := a.gpuInUse(lctx, eng)
 		switch {
 		case cerr != nil:
 			// The check itself failed. The engine stays where it is, in the sandbox.
@@ -1200,15 +1229,16 @@ func (a *Agent) loadHeld(ctx context.Context, modelID, path string, st protocol.
 	a.mu.Unlock()
 	// low_il is true at both levels: an AppContainer is low integrity too, and nothing lower is ever
 	// started. The schema has no field for which level, so the log and the tray say that.
-	res := map[string]any{"start_ms": ms, "low_il": true}
+	res := map[string]any{"start_ms": ms, "low_il": true, "engine": st.EngineID(), "engine_version": a.engineVersion(st.EngineID())}
 	if a.cfg.GPUInUse != nil && wantGPU {
-		onGPU, err := a.cfg.GPUInUse(lctx, eng.PID())
+		onGPU, err := a.gpuInUse(lctx, eng)
 		res["cuda_context"] = onGPU
 		if err != nil || !onGPU {
 			a.log.Warn("engine holds no CUDA context; it is running on the CPU", "err", fmt.Sprint(err))
 		}
 	}
-	a.log.Info("model loaded", "model_id", modelID, "ms", ms, "isolation", level.String(), "low_il", true, "cuda_context", res["cuda_context"])
+	a.log.Info("model loaded", "model_id", modelID, "engine", st.EngineID(), "ms", ms, "isolation", level.String(), "low_il", true, "cuda_context", res["cuda_context"],
+		"draft", inUse.Draft)
 	go a.watch(eng)
 	a.sendStatus(false)
 	return res, nil
@@ -1335,6 +1365,9 @@ func (a *Agent) watch(e Engine) {
 	a.engine, a.state, a.engineErr, a.settings, a.loadedID = nil, protocol.EngineError, "engine_exited", nil, ""
 	a.mu.Unlock()
 	a.log.Error("engine exited unexpectedly")
+	if id, ok := e.(interface{ ID() string }); ok && id.ID() == protocol.EngineStrata {
+		e.Stop() // one program of a Strata load is gone: end the others, so nothing holds the GPU
+	}
 	a.sendStatus(false)
 }
 
@@ -1430,7 +1463,7 @@ func (a *Agent) sendStatus(withModels bool) {
 		st.Models = ms
 	}
 	if a.state == protocol.EngineLoaded || a.state == protocol.EngineLoading {
-		st.ModelID = a.loadedID
+		st.ModelID, st.EngineID = a.loadedID, a.engineID
 	}
 	a.mu.Unlock()
 	if s != nil {
@@ -1521,7 +1554,7 @@ func (a *Agent) Suspend() {
 	s := a.sess
 	st := &protocol.Status{Engine: a.state, EngineError: a.engineErr, SettingsInUse: a.settings, LocalPause: a.paused}
 	if a.state == protocol.EngineLoaded || a.state == protocol.EngineLoading {
-		st.ModelID = a.loadedID
+		st.ModelID, st.EngineID = a.loadedID, a.engineID
 	}
 	if a.cfg.Connector != nil {
 		st, _ = a.connectorStatusFrame()

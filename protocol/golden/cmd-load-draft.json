@@ -1,0 +1,2 @@
+{ "v": 1, "t": "cmd", "id": "c-01JCKZ3Q9X8YB7N6M5P4R3S2T6", "op": "load",
+  "args": { "model_id": "qwen3-8-27b-ud-q5_k_xl", "settings": { "ctx": 32768, "gpu_layers": "all", "threads": 8, "kv_type": "q8_0", "flash_attn": "on", "parallel": 1, "draft": "on" } } }

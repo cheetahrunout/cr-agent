@@ -18,6 +18,12 @@ Add a section here for every release, newest first: scripts\build-release.ps1 re
 - For a router-mode server, the hub is now offered the context each person gets with your settings (-c divided by -np) for models that are not loaded, instead of the model's full training length, and the number of people at once stays right after your server restarts with no model loaded. A model the hub unloads while it is still loading no longer shows as failed.
 - Set -np yourself and leave -kvu off when -np is above 1: with a shared cache every slot claims the whole context, and on a server with one model the agent cannot see that.
 - In a container, the agent pairs with the code in CR_PAIR_CODE once and keeps its key in its state volume. A refused code leaves it running and unpaired, and the log says why.
+- Drafting ahead: a model that carries its own draft layers, such as Qwen3.8-27B, can now answer about twice as fast when the person loading it turns drafting on. It costs about 0.7 GB of graphics memory, which the check before a load counts. A model without draft layers is refused before the engine starts.
+- Strata, a second engine beside llama.cpp, for Qwen4-35B-A3B in its Compact pack only. It is faster and smaller, and less exact with code, spelling and long sums. llama.cpp stays the engine a model loads with unless someone chooses Strata.
+- Strata is off until you turn it on in the tray under Strata engine. It is about 1.3 GB, fetched from CR Agent's own signed release, never from Strata's site, and every file is checked against the list built into this version. The hub cannot turn it on. Turning it off removes its files.
+- Strata runs in the same sandbox as llama.cpp, behind a small bridge of CR Agent's own. It loads only the files of its pack that this version lists, each checked by size and hash, and reads experts from your drive never: a load that would is refused.
+- Up to 4 people can share a model on Strata as on llama.cpp. Strata drafts ahead only for one person, and the hub is told so.
+- About shows both engines and their versions, whether Strata is on, and which engine the loaded model runs on.
 
 ## 0.2.8
 

@@ -15,13 +15,17 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// proc is a child started suspended, placed in a Job Object, then resumed (ruling B15).
+// proc is a child started suspended, placed in a Job Object, then resumed (ruling B15). A Strata load has more than one:
+// the bridge and Strata's server, in the same job and container; the engine is gone when any of them is.
 type proc struct {
 	job     windows.Handle
 	handle  windows.Handle
 	desktop uintptr // the child's own desktop, empty and never shown
 	pid     uint32
 	out     *os.File // read end of the merged stdout/stderr pipe
+	// others are the job's other programs the agent started, which the engine cannot do without (the bridge).
+	others    []windows.Handle
+	otherPIDs []uint32
 
 	waitOnce sync.Once
 	done     chan struct{}
@@ -49,6 +53,37 @@ type spawnOptions struct {
 }
 
 func spawn(o spawnOptions) (*proc, error) {
+	return spawnJob(jobOptions{Programs: []program{{Exe: o.Exe, Args: o.Args, Dir: o.Dir}}, Limit: 1, Level: o.Level,
+		noUILimits: o.noUILimits, MemLimit: o.MemLimit, GPUSelect: o.GPUSelect})
+}
+
+// program is one process the agent starts into an engine's job.
+type program struct {
+	Exe, Dir string
+	Args     []string
+	// LockToken gives the process a token it may not change (lockToken), before it runs a single instruction.
+	LockToken bool
+}
+
+// jobOptions start one engine's job: every program in it, the last being the main one.
+type jobOptions struct {
+	Programs   []program
+	Limit      uint32 // the job's active process limit: 1 for llama-server, 3 for a Strata load (bridge, server, engine)
+	Level      Level
+	noUILimits bool
+	MemLimit   uint64
+	GPUSelect  string
+	// Env is added to the allowlisted environment, a name given here replacing the allowlist's: what the agent itself
+	// built for this start (the folders inside the container), never anything of the host's environment.
+	Env []string
+}
+
+// spawnJob creates the job, the private desktop and the output pipe, starts every program suspended in the same isolation
+// and the same job, locks the token of those that ask for it, and only then resumes them, in order.
+func spawnJob(o jobOptions) (*proc, error) {
+	if len(o.Programs) == 0 || o.Limit < uint32(len(o.Programs)) {
+		return nil, errors.New("a job needs its programs and room for them")
+	}
 	job, err := windows.CreateJobObject(nil, nil)
 	if err != nil {
 		return nil, fmt.Errorf("CreateJobObject: %w", err)
@@ -62,7 +97,7 @@ func spawn(o spawnOptions) (*proc, error) {
 	var info windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
 	info.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE |
 		windows.JOB_OBJECT_LIMIT_ACTIVE_PROCESS | windows.JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION
-	info.BasicLimitInformation.ActiveProcessLimit = 1
+	info.BasicLimitInformation.ActiveProcessLimit = o.Limit
 	if o.MemLimit > 0 {
 		info.BasicLimitInformation.LimitFlags |= windows.JOB_OBJECT_LIMIT_JOB_MEMORY
 		info.JobMemoryLimit = uintptr(o.MemLimit)
@@ -140,19 +175,7 @@ func spawn(o spawnOptions) (*proc, error) {
 	}()
 	si.Desktop = desktopName
 
-	exe16, err := windows.UTF16PtrFromString(o.Exe)
-	if err != nil {
-		return nil, err
-	}
-	cmd16, err := windows.UTF16PtrFromString(windows.ComposeCommandLine(append([]string{o.Exe}, o.Args...)))
-	if err != nil {
-		return nil, err
-	}
-	dir16, err := windows.UTF16PtrFromString(o.Dir)
-	if err != nil {
-		return nil, err
-	}
-	env := envBlock(childEnv(o.GPUSelect))
+	env := envBlock(mergeEnv(childEnv(o.GPUSelect), o.Env))
 	flags := uint32(windows.CREATE_SUSPENDED | windows.CREATE_NO_WINDOW | windows.CREATE_UNICODE_ENVIRONMENT |
 		windows.EXTENDED_STARTUPINFO_PRESENT)
 	// The child inherits this. Without it, a missing or unreadable DLL puts up a system error box on the
@@ -160,64 +183,196 @@ func spawn(o spawnOptions) (*proc, error) {
 	windows.SetErrorMode(engineErrorMode)
 
 	var caps securityCapabilities
-	var pi windows.ProcessInformation
+	var sid *windows.SID
 	switch o.Level {
 	case LevelAppContainer:
-		sid, err := engineContainer()
-		if err != nil {
+		if sid, err = engineContainer(); err != nil {
 			return nil, fmt.Errorf("%w: %v", ErrSandboxUnavailable, err)
 		}
 		caps.AppContainerSid = sid // and no capabilities: no network of any kind
 		if err := attrs.Update(procThreadAttributeSecurityCapabilities, unsafe.Pointer(&caps), unsafe.Sizeof(caps)); err != nil {
 			return nil, fmt.Errorf("%w: %v", ErrSandboxUnavailable, err)
 		}
-		if err := windows.CreateProcess(exe16, cmd16, nil, nil, true, flags, &env[0], dir16, &si.StartupInfo, &pi); err != nil {
-			if tokenError(err) {
-				return nil, fmt.Errorf("%w: CreateProcess: %v", ErrSandboxUnavailable, err)
-			}
-			return nil, fmt.Errorf("CreateProcess: %w", err)
-		}
 	case LevelLowIntegrity:
-		tok, err := lowIntegrityToken()
-		if err != nil {
-			return nil, fmt.Errorf("%w: low integrity: %v", ErrSandboxUnavailable, err)
-		}
-		err = windows.CreateProcessAsUser(tok, exe16, cmd16, nil, nil, true, flags, &env[0], dir16, &si.StartupInfo, &pi)
-		tok.Close()
-		if err != nil {
-			if tokenError(err) {
-				return nil, fmt.Errorf("%w: low integrity: CreateProcessAsUser: %v", ErrSandboxUnavailable, err)
-			}
-			return nil, fmt.Errorf("CreateProcessAsUser: %w", err)
-		}
 	default:
 		return nil, fmt.Errorf("unknown isolation level %d", o.Level)
 	}
-	if err := windows.AssignProcessToJobObject(job, pi.Process); err != nil {
-		windows.TerminateProcess(pi.Process, 1)
-		windows.CloseHandle(pi.Thread)
-		windows.CloseHandle(pi.Process)
-		return nil, fmt.Errorf("AssignProcessToJobObject: %w", err)
+	// Every program is created suspended and put in the job before any of them runs a single instruction.
+	var started []windows.ProcessInformation
+	defer func() {
+		if !ok {
+			windows.TerminateJobObject(job, 1)
+			for _, pi := range started {
+				windows.TerminateProcess(pi.Process, 1)
+				windows.CloseHandle(pi.Thread)
+				windows.CloseHandle(pi.Process)
+			}
+		}
+	}()
+	for _, prog := range o.Programs {
+		pi, err := createSuspended(prog, o.Level, sid, flags, &env[0], &si.StartupInfo)
+		if err != nil {
+			return nil, err
+		}
+		started = append(started, pi)
+		if prog.LockToken {
+			if sid == nil {
+				return nil, errors.New("a locked token is for the AppContainer only")
+			}
+			if err := lockToken(pi.Process, sid); err != nil {
+				return nil, fmt.Errorf("%w: the token lock: %v", ErrSandboxUnavailable, err)
+			}
+		}
+		if err := windows.AssignProcessToJobObject(job, pi.Process); err != nil {
+			return nil, fmt.Errorf("AssignProcessToJobObject: %w", err)
+		}
 	}
-	if _, err := windows.ResumeThread(pi.Thread); err != nil {
-		windows.TerminateJobObject(job, 1)
-		windows.CloseHandle(pi.Thread)
-		windows.CloseHandle(pi.Process)
-		return nil, fmt.Errorf("ResumeThread: %w", err)
+	for _, pi := range started {
+		if _, err := windows.ResumeThread(pi.Thread); err != nil {
+			return nil, fmt.Errorf("ResumeThread: %w", err)
+		}
 	}
-	windows.CloseHandle(pi.Thread)
 	ok = true
-	p := &proc{job: job, handle: pi.Process, pid: pi.ProcessId, out: readEnd, desktop: desktop, done: make(chan struct{})}
+	main := started[len(started)-1]
+	p := &proc{job: job, handle: main.Process, pid: main.ProcessId, out: readEnd, desktop: desktop, done: make(chan struct{})}
+	for _, pi := range started {
+		windows.CloseHandle(pi.Thread)
+		if pi.Process != main.Process {
+			p.others, p.otherPIDs = append(p.others, pi.Process), append(p.otherPIDs, pi.ProcessId)
+		}
+	}
 	go p.wait()
 	return p, nil
 }
 
+// createSuspended creates one program of a job, suspended, at the job's isolation level.
+func createSuspended(prog program, level Level, sid *windows.SID, flags uint32, env *uint16, si *windows.StartupInfo) (windows.ProcessInformation, error) {
+	var pi windows.ProcessInformation
+	exe16, err := windows.UTF16PtrFromString(prog.Exe)
+	if err != nil {
+		return pi, err
+	}
+	cmd16, err := windows.UTF16PtrFromString(windows.ComposeCommandLine(append([]string{prog.Exe}, prog.Args...)))
+	if err != nil {
+		return pi, err
+	}
+	dir16, err := windows.UTF16PtrFromString(prog.Dir)
+	if err != nil {
+		return pi, err
+	}
+	switch level {
+	case LevelAppContainer:
+		if err := windows.CreateProcess(exe16, cmd16, nil, nil, true, flags, env, dir16, si, &pi); err != nil {
+			if tokenError(err) {
+				return pi, fmt.Errorf("%w: CreateProcess: %v", ErrSandboxUnavailable, err)
+			}
+			return pi, fmt.Errorf("CreateProcess: %w", err)
+		}
+	case LevelLowIntegrity:
+		tok, err := lowIntegrityToken()
+		if err != nil {
+			return pi, fmt.Errorf("%w: low integrity: %v", ErrSandboxUnavailable, err)
+		}
+		err = windows.CreateProcessAsUser(tok, exe16, cmd16, nil, nil, true, flags, env, dir16, si, &pi)
+		tok.Close()
+		if err != nil {
+			if tokenError(err) {
+				return pi, fmt.Errorf("%w: low integrity: CreateProcessAsUser: %v", ErrSandboxUnavailable, err)
+			}
+			return pi, fmt.Errorf("CreateProcessAsUser: %w", err)
+		}
+	}
+	return pi, nil
+}
+
+// lockToken is the one change the agent makes to how Strata runs (docs/strata-spike.md, section D4): it replaces the DACL
+// of a suspended child's primary token so that the user and the container may query, duplicate and assign it, but not
+// adjust its default DACL, owner, groups or privileges; SYSTEM keeps everything. Strata's server begins with
+// adopt_user_defaults, which rewrites the token's default DACL to the user, SYSTEM and Administrators; in an AppContainer that
+// leaves out the container itself, and every object the server makes afterwards, the pipe to its engine first, is closed to
+// it. With the lock that call fails, which its code allows, and nothing else changes. No Strata file is touched.
+func lockToken(process windows.Handle, container *windows.SID) error {
+	var tok windows.Token
+	if err := windows.OpenProcessToken(process, windows.READ_CONTROL|windows.WRITE_DAC|windows.TOKEN_QUERY, &tok); err != nil {
+		return fmt.Errorf("OpenProcessToken: %w", err)
+	}
+	defer tok.Close()
+	user, err := tok.GetTokenUser()
+	if err != nil {
+		return err
+	}
+	// 0x2001F = READ_CONTROL | TOKEN_QUERY_SOURCE | TOKEN_QUERY | TOKEN_IMPERSONATE | TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY:
+	// no TOKEN_ADJUST_DEFAULT, TOKEN_ADJUST_GROUPS, TOKEN_ADJUST_PRIVILEGES, TOKEN_ADJUST_SESSIONID or WRITE_DAC.
+	sd, err := windows.SecurityDescriptorFromString("D:(A;;0x2001F;;;" + user.User.Sid.String() + ")(A;;0x2001F;;;" + container.String() + ")(A;;GA;;;SY)")
+	if err != nil {
+		return err
+	}
+	dacl, _, err := sd.DACL()
+	if err != nil {
+		return err
+	}
+	return windows.SetSecurityInfo(windows.Handle(tok), windows.SE_KERNEL_OBJECT, windows.DACL_SECURITY_INFORMATION, nil, nil, dacl, nil)
+}
+
+// mergeEnv adds extra to env, a name in extra replacing the same name in env (names compare without case).
+func mergeEnv(env, extra []string) []string {
+	if len(extra) == 0 {
+		return env
+	}
+	set := map[string]bool{}
+	for _, kv := range extra {
+		name, _, _ := strings.Cut(kv, "=")
+		set[strings.ToUpper(name)] = true
+	}
+	out := make([]string, 0, len(env)+len(extra))
+	for _, kv := range env {
+		name, _, _ := strings.Cut(kv, "=")
+		if !set[strings.ToUpper(name)] {
+			out = append(out, kv)
+		}
+	}
+	out = append(out, extra...)
+	sort.Slice(out, func(i, j int) bool { return strings.ToUpper(out[i]) < strings.ToUpper(out[j]) })
+	return out
+}
+
 func (p *proc) wait() {
-	windows.WaitForSingleObject(p.handle, windows.INFINITE)
+	if len(p.others) == 0 {
+		windows.WaitForSingleObject(p.handle, windows.INFINITE)
+	} else {
+		windows.WaitForMultipleObjects(append([]windows.Handle{p.handle}, p.others...), false, windows.INFINITE)
+	}
 	var code uint32
 	windows.GetExitCodeProcess(p.handle, &code)
+	if code == 259 { // STILL_ACTIVE: another program of the job ended first
+		for _, h := range p.others {
+			if windows.GetExitCodeProcess(h, &code); code != 259 {
+				break
+			}
+		}
+	}
 	p.exitCode = code
 	close(p.done)
+}
+
+// OtherPIDs are the job's other programs the agent started (the bridge of a Strata load).
+func (p *proc) OtherPIDs() []uint32 { return append([]uint32(nil), p.otherPIDs...) }
+
+// JobPIDs lists every process in the job now, those the programs started included.
+func (p *proc) JobPIDs() []uint32 {
+	type list struct {
+		Assigned, InList uint32
+		IDs              [64]uintptr
+	}
+	var l list
+	if err := windows.QueryInformationJobObject(p.job, windows.JobObjectBasicProcessIdList, uintptr(unsafe.Pointer(&l)), uint32(unsafe.Sizeof(l)), nil); err != nil {
+		return nil
+	}
+	out := make([]uint32, 0, l.InList)
+	for i := uint32(0); i < l.InList && i < 64; i++ {
+		out = append(out, uint32(l.IDs[i]))
+	}
+	return out
 }
 
 // PID is the child's process id.
@@ -236,6 +391,9 @@ func (p *proc) Kill() {
 	p.waitOnce.Do(func() {
 		p.peak = p.jobPeak() // the job remembers its peak after the process is gone, until the handle closes
 		windows.CloseHandle(p.handle)
+		for _, h := range p.others {
+			windows.CloseHandle(h)
+		}
 		windows.CloseHandle(p.job) // KILL_ON_JOB_CLOSE: also the safety net if TerminateJobObject failed
 		closeDesktop(p.desktop)
 	})

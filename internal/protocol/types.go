@@ -149,6 +149,48 @@ type LocalModel struct {
 	Kind      string      `json:"kind,omitempty"`
 	State     string      `json:"state"`
 	SizeBytes *int64      `json:"size_bytes,omitempty"`
+	// Pack is the Strata lock's pack name of a model of kind strata (protocol 1.2 draft, ruling B85).
+	Pack string `json:"pack,omitempty"`
+}
+
+// Engine ids, states and the values of settings.draft (protocol 1.2 draft, rulings B85 and B89).
+const (
+	EngineLlama  = "llama"
+	EngineStrata = "strata"
+
+	EngineReady        = "ready"
+	EngineNotInstalled = "not_installed"
+	EngineUnavailable  = "unavailable"
+
+	DraftOff = "off"
+	DraftOn  = "on"
+
+	// KindStrata is the download and model kind of a Strata pack's files.
+	KindStrata = "strata"
+)
+
+// PackInfo is a pack an engine may load, from the agent's signed lock (protocol 1.2 draft).
+type PackInfo struct {
+	Pack        string      `json:"pack"`
+	Repo        string      `json:"repo"`
+	Commit      string      `json:"commit"`
+	Files       []LocalFile `json:"files"`
+	CtxMax      int         `json:"ctx_max"`
+	MaxParallel int         `json:"max_parallel"`
+	Drafting    bool        `json:"drafting"`
+	Label       string      `json:"label"`
+}
+
+// EngineInfo is one engine the agent has (hello.engines, protocol 1.2 draft).
+type EngineInfo struct {
+	ID          string     `json:"id"`
+	Version     string     `json:"version"`
+	State       string     `json:"state"`
+	KVTypes     []string   `json:"kv_types"`
+	Drafting    bool       `json:"drafting"`
+	CtxMax      int        `json:"ctx_max"`
+	MaxParallel int        `json:"max_parallel"`
+	Packs       []PackInfo `json:"packs,omitempty"`
 }
 
 // Settings are the bounded engine settings of load (ruling B5).
@@ -161,7 +203,21 @@ type Settings struct {
 	NCPUMoE      *int      `json:"n_cpu_moe,omitempty"`
 	ChatTemplate string    `json:"chat_template,omitempty"`
 	Parallel     *int      `json:"parallel,omitempty"`
+	// Engine is llama or strata; absent means llama. Draft is off or on; absent means off (protocol 1.2 draft).
+	Engine string `json:"engine,omitempty"`
+	Draft  string `json:"draft,omitempty"`
 }
+
+// EngineID is the engine the settings name: llama when they name none.
+func (s Settings) EngineID() string {
+	if s.Engine == "" {
+		return EngineLlama
+	}
+	return s.Engine
+}
+
+// Drafting reports whether the settings ask to draft ahead.
+func (s Settings) Drafting() bool { return s.Draft == DraftOn }
 
 // Hello is the agent's first frame on every connection.
 type Hello struct {
@@ -190,6 +246,8 @@ type Hello struct {
 	Mode    string        `json:"mode,omitempty"`    // managed | connector
 	Runtime string        `json:"runtime,omitempty"` // native | container
 	Server  *ServerReport `json:"server,omitempty"`
+	// Engines is every engine the agent has (protocol 1.2 draft, rulings B85 and B89); absent means llama only.
+	Engines []EngineInfo `json:"engines,omitempty"`
 }
 
 // Limits are the hub's limits in welcome.
@@ -248,6 +306,8 @@ type Status struct {
 	Mode    string        `json:"mode,omitempty"`
 	Runtime string        `json:"runtime,omitempty"`
 	Server  *ServerReport `json:"server,omitempty"`
+	// EngineID is the engine of the model that is loaded or loading (protocol 1.2 draft).
+	EngineID string `json:"engine_id,omitempty"`
 }
 
 // Command ops (ruling B3, closed set).
@@ -360,6 +420,8 @@ const (
 	ErrUpdateFailed     = "update_failed"
 	ErrEngineFailed     = "engine_failed"
 	ErrCancelled        = "cancelled"
+	// ErrEngineUnavailable: the engine a load asks for is not installed or not ready on this PC (protocol 1.2 draft).
+	ErrEngineUnavailable = "engine_unavailable"
 )
 
 // CmdErr fails a command.

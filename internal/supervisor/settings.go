@@ -15,6 +15,10 @@ type Limits struct {
 	LogicalCores int // threads ≤ this
 	NLayer       int // gpu_layers ≤ NLayer+1, n_cpu_moe ≤ NLayer; 0 = unknown (schema cap 1024)
 	NCtxTrain    int // ctx ≤ min(NCtxTrain, 262144); 0 = unknown
+	// Model is true once the model's own header is read; NextN is then its draft layers (<arch>.nextn_predict_layers).
+	// Drafting ahead needs them: llama-server fails with "model doesn't contain MTP layers" otherwise.
+	Model bool
+	NextN int
 }
 
 // CheckSettings refuses (never clamps) an out-of-bounds value. The returned error names the field so
@@ -22,6 +26,13 @@ type Limits struct {
 func CheckSettings(s protocol.Settings, lim Limits) *protocol.FieldError {
 	if fe := s.Validate(); fe != nil {
 		return fe
+	}
+	// llama.cpp's own: the cache types it lists and drafting with the model's own layers (protocol 1.2 draft).
+	if s.KVType != "f16" && s.KVType != "q8_0" {
+		return &protocol.FieldError{Field: "kv_type", Msg: "this engine takes f16, q8_0"}
+	}
+	if s.Drafting() && lim.Model && lim.NextN <= 0 {
+		return &protocol.FieldError{Field: "draft", Msg: "this model has no draft layers"}
 	}
 	maxCtx := 262144
 	if lim.NCtxTrain > 0 && lim.NCtxTrain < maxCtx {
@@ -128,6 +139,11 @@ func BuildArgs(l Launch) []string {
 	}
 	if s.ChatTemplate != "" && protocol.BuiltinTemplates[s.ChatTemplate] {
 		args = append(args, "--chat-template", s.ChatTemplate)
+	}
+	// Drafting ahead with the model's own NextN layers (protocol 1.2 draft; docs/mtp-measurements.md, b13056). No draft
+	// model file: §9.2 forbids a file argument the hub could steer, and this one needs none.
+	if s.Drafting() {
+		args = append(args, "--spec-type", "draft-mtp")
 	}
 	return args
 }

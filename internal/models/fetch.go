@@ -16,6 +16,7 @@ import (
 	"github.com/cheetahrunout/cr-agent/internal/hf"
 	"github.com/cheetahrunout/cr-agent/internal/protocol"
 	"github.com/cheetahrunout/cr-agent/internal/store"
+	"github.com/cheetahrunout/cr-agent/internal/stratalock"
 )
 
 // run is one job from lookup to ready.
@@ -106,8 +107,31 @@ func (m *Manager) work(j *job, e *Entry) Outcome {
 	}
 	files := make([]protocol.LocalFile, 0, len(e.Names))
 	var total int64
+	var pack *stratalock.Pack
+	if e.Kind == protocol.KindStrata {
+		if pack, _ = stratalock.Pinned().Pack(e.Pack); pack == nil || pack.Repo != e.Repo || pack.Commit != e.Commit {
+			return Outcome{Err: &Error{Code: protocol.ErrDenied, Field: "files", Message: "this pack is not one this agent's Strata lock lists"}}
+		}
+	}
+	gitOIDs := map[string]string{}
 	for _, n := range e.Names {
 		f, ok := tree[n]
+		if ok && pack != nil {
+			// A Strata file: the size and hash are the lock's, and Hugging Face must say the same (ruling B85). A file
+			// outside LFS has only git's object id there, checked once the file is in.
+			lf, _ := pack.File(n)
+			switch {
+			case f.Size != lf.Size || (f.SHA256 != "" && f.SHA256 != lf.SHA256):
+				return Outcome{Err: &Error{Code: protocol.ErrHashMismatch, Field: "files", Message: "Hugging Face lists another size or hash for a file than this agent's Strata lock"}}
+			case f.SHA256 == "" && f.OID == "":
+				return Outcome{Err: &Error{Code: protocol.ErrUnsupported, Field: "files", Message: "Hugging Face lists no hash for a file"}}
+			case f.SHA256 == "":
+				gitOIDs[n] = f.OID
+			}
+			files = append(files, protocol.LocalFile{Path: n, Size: lf.Size, SHA256: lf.SHA256})
+			total += lf.Size
+			continue
+		}
 		switch {
 		case !ok:
 			return Outcome{Err: &Error{Code: protocol.ErrNotFound, Field: "files", Message: "a file is not in the repo at this commit"}}
@@ -122,13 +146,13 @@ func (m *Manager) work(j *job, e *Entry) Outcome {
 	m.saveLocked()
 	m.mu.Unlock()
 	j.mu.Lock()
-	j.total = total
+	j.total, j.gitOIDs = total, gitOIDs
 	j.mu.Unlock()
 
-	// 2. Was it the host's choice? (§9.2, rulings B13, B14)
+	// 2. Was it the host's choice? (§9.2, rulings B13, B14; strata-engine for the files of its lock alone, B85)
 	owner, _, _ := strings.Cut(e.Repo, "/")
 	prompt := Prompt{ModelID: e.ModelID, Repo: e.Repo, Commit: e.Commit, Files: e.Names, SizeBytes: total}
-	if Allowlisted(owner) || m.approved(e.Repo, e.Commit, e.Names) {
+	if Allowlisted(owner) || (pack != nil && owner == StrataPublisher) || m.approved(e.Repo, e.Commit, e.Names) {
 		if m.o.Started != nil {
 			m.o.Started(prompt)
 		}
@@ -269,6 +293,14 @@ func (m *Manager) fetchAll(ctx context.Context, j *job, e *Entry) *Error {
 		}
 		base += f.Size
 		j.done.Store(base)
+		if e.Kind == protocol.KindStrata { // a .strata header or the PLE table's GGUF layout; the small files have their hash
+			if err := checkPackFile(e.path(root, f.Path)); err != nil {
+				m.log.Warn("a downloaded Strata file failed its pre-check", "model_id", e.ModelID, "file", f.Path, "err", err.Error())
+				removeFiles(root, e, m.log)
+				return errf(protocol.ErrUnsupported, "file %d of %d is not a file this agent can load (the reason is in the agent's log)", i+1, len(e.Files))
+			}
+			continue
+		}
 		// The file is in place and hashed; the GGUF pre-check is the last gate before "ready". It runs
 		// on each file as soon as it is in, so a set that cannot load ends here, not after every other
 		// part has been fetched too.
@@ -519,6 +551,16 @@ func (m *Manager) fetchFile(ctx context.Context, j *job, e *Entry, root string, 
 		os.Remove(part)
 		return errf(protocol.ErrHashMismatch, "the downloaded file does not match Hugging Face's SHA-256")
 	}
+	j.mu.Lock()
+	oid := j.gitOIDs[f.Path]
+	j.mu.Unlock()
+	if oid != "" { // a file outside LFS: git's object id is Hugging Face's own hash of it
+		if got, err := gitOID(ctx, part); err != nil || got != oid {
+			fh.Close()
+			os.Remove(part)
+			return errf(protocol.ErrHashMismatch, "the downloaded file does not match Hugging Face's own hash")
+		}
+	}
 	if err := fh.Sync(); err != nil {
 		return errf(protocol.ErrDownloadFailed, "the file could not be flushed to disk")
 	}
@@ -657,6 +699,9 @@ func (m *Manager) approved(repo, commit string, files []string) bool {
 // trusted is the rule for a model to be used at all: its publisher is on the shipped allowlist, or
 // the host allowed exactly these files (finding M3). An entry that only the index names is neither.
 func (m *Manager) trusted(e *Entry) bool {
+	if e.Kind == protocol.KindStrata { // the lock is the list: a download of its files, or the host's own click on them
+		return strataTrusted(e) && (!e.imported() || m.approved(e.Repo, e.Commit, e.Names))
+	}
 	owner, _, _ := strings.Cut(e.Repo, "/")
 	return Allowlisted(owner) || m.approved(e.Repo, e.Commit, e.Names)
 }

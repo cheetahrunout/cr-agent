@@ -88,6 +88,7 @@ func debugOnlyFlags(o options) []string {
 	add(o.hfBase != "", "--hf-base")
 	add(o.releaseBase != "", "--release-base")
 	add(o.engine != "", "--engine")
+	add(o.strata != "", "--strata")
 	add(o.key != "", "--key")
 	add(o.model != "", "--model")
 	add(o.modelID != "", "--model-id")
@@ -97,8 +98,8 @@ func debugOnlyFlags(o options) []string {
 }
 
 type options struct {
-	home, hub, key, engine, model, modelID, modelsDir, pair, hfBase, approve, releaseBase string
-	load, noMemCap, noTray, unpair, verbose                                               bool
+	home, hub, key, engine, model, modelID, modelsDir, pair, hfBase, approve, releaseBase, strata string
+	load, noMemCap, noTray, unpair, verbose                                                       bool
 }
 
 func parseFlags() options {
@@ -108,6 +109,7 @@ func parseFlags() options {
 	flag.StringVar(&o.pair, "pair", "", "pair with the hub using this code or pairing string, then run")
 	flag.BoolVar(&o.unpair, "unpair", false, "forget this PC's machine key and exit")
 	flag.StringVar(&o.engine, "engine", devEnv("CRAGENT_ENGINE"), "debug builds only: folder with llama-server.exe")
+	flag.StringVar(&o.strata, "strata", devEnv("CRAGENT_STRATA"), "debug builds only: a Strata install (control and components), checked against strata.lock")
 	flag.StringVar(&o.modelsDir, "models-dir", "", "set the model folder (kept in the config)")
 	flag.BoolVar(&o.noMemCap, "no-mem-cap", false, "debug builds only: do not cap the engine's job memory at RAM - 4 GiB")
 	flag.BoolVar(&o.noTray, "no-tray", false, "run as a console program without the tray icon")
@@ -158,6 +160,9 @@ type app struct {
 	trayUp       atomic.Bool
 	quit         chan struct{}
 	code         int
+
+	strataBusy       strataStateBox // what the Strata install is doing, for the tray
+	strataInstalling atomic.Bool
 }
 
 func run() int {
@@ -198,6 +203,11 @@ func run() int {
 
 	if set := debugOnlyFlags(o); !debugBuild && len(set) > 0 {
 		log.Error("these flags exist only in debug builds", "flags", strings.Join(set, " "))
+		return 2
+	}
+	if releaseRefusesStrataVariable(os.Getenv) {
+		log.Error("CRAGENT_STRATA exists only in debug builds; a release build takes Strata from its own signed release only")
+		fmt.Fprintln(os.Stderr, "cragent: CRAGENT_STRATA is refused by a release build")
 		return 2
 	}
 	if managed && layoutVersion != version {
@@ -377,6 +387,7 @@ func (ap *app) bootstrap() {
 		cancel()
 		if err == nil {
 			ap.requestRefresh()
+			ap.installStrata(false) // turned on by the host before, and not there yet: from this verified release
 			return
 		}
 		ap.log.Warn("this version's signed manifest could not be checked yet; the agent runs on and tries again",
@@ -612,6 +623,7 @@ func (ap *app) start() error {
 		cfg.Restart = func() { ap.exit(layout.ExitRestart) }
 		cfg.EngineDir = layout.EngineDir(ap.root, llamaTag)
 	}
+	cfg.Strata = ap.strataConfig()
 	// Whatever a model left in the container's profile between loads goes now, before any engine runs.
 	supervisor.ScopeContainer(st.Dir())
 	if err := supervisor.ResetSandbox(); err != nil {
@@ -810,6 +822,7 @@ func (ap *app) trayState() tray.State {
 	if ap.mm != nil {
 		s.ModelsDir = ap.mm.Dir()
 		s.SandboxBlocked, s.LowIntegrity = ap.a.SandboxBlocked(), ap.a.Level() == supervisor.LevelLowIntegrity
+		s.Strata = ap.strataMenuState()
 		if old, need := ap.a.DriverTooOld(); old {
 			s.DriverNeed = need
 		} else if hint, need := ap.a.DriverHint(); hint {
@@ -932,7 +945,7 @@ func (ap *app) onAction(a tray.Action, arg string) {
 		_ = ui.Open(path)
 	case tray.ActAbout:
 		c := ap.st.Config()
-		text := "CR Agent " + version + "\nllama.cpp " + llamaTag + "\n" + isolationText(ap.a.Level()) + "\n" + driverText(ap.a.Driver())
+		text := "CR Agent " + version + "\n" + ap.strataAbout() + "\n" + isolationText(ap.a.Level()) + "\n" + driverText(ap.a.Driver())
 		if ap.ownServer != "" {
 			text = "CR Agent " + version + "\n" + ownServerText(ap.ownServer, ap.a.ServerAnswers())
 		}
@@ -966,6 +979,10 @@ func (ap *app) onAction(a tray.Action, arg string) {
 	case tray.ActAddModels:
 		if ap.mm != nil {
 			ap.addModels()
+		}
+	case tray.ActStrata:
+		if ap.mm != nil {
+			ap.toggleStrata()
 		}
 	case tray.ActQuit:
 		ap.tr.Close()

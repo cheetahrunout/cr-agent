@@ -1,0 +1,2 @@
+{ "v": 1, "t": "cmd", "id": "c-01JCKZ3Q9X8YB7N6M5P4R3S2T9", "op": "load", "_reason": "an engine the protocol does not name",
+  "args": { "model_id": "m", "settings": { "ctx": 32768, "gpu_layers": "all", "threads": 8, "kv_type": "int8", "flash_attn": "on", "engine": "vllm" } } }

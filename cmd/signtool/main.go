@@ -40,6 +40,8 @@ func main() {
 		err = cmdPubkey(os.Args[2:])
 	case "pack":
 		err = cmdPack(os.Args[2:])
+	case "pack-strata":
+		err = cmdPackStrata(os.Args[2:])
 	case "manifest":
 		err = cmdManifest(os.Args[2:])
 	case "sign":
@@ -59,7 +61,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: signtool pubkey | pack | manifest | sign | verify | trust-check   (see -h of each)")
+	fmt.Fprintln(os.Stderr, "usage: signtool pubkey | pack | pack-strata | manifest | sign | verify | trust-check   (see -h of each)")
 }
 
 // keySource returns the signing key: from the console in every build; a debug build can also be told

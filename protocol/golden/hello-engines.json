@@ -1,0 +1,33 @@
+{
+  "v": 1, "t": "hello",
+  "agent_version": "0.2.9", "proto": "1.0", "platform": "windows-amd64", "backend": "cuda",
+  "capabilities": ["config", "inspect", "parallel", "engines"],
+  "supported_archs": ["qwen35", "qwen4exp"],
+  "supported_pre_tokenizers": ["default", "qwen35", "qwen4"],
+  "llama_tag": "b13056",
+  "hardware": {
+    "pools": [ { "id": "gpu0", "kind": "dedicated", "name": "NVIDIA GeForce RTX 5090", "total_mb": 32607, "free_mb": 30400, "backend": "cuda" } ],
+    "cpu": { "name": "AMD Ryzen 7 9800X3D", "physical": 8, "logical": 16 },
+    "ram_mb": 63079, "disk_free_mb": 699000, "os": "Windows 11 Pro 10.0.26300", "driver": "621.14"
+  },
+  "engine": "loaded",
+  "model_id": "qwen4-35b-a3b-strata-compact",
+  "settings_in_use": { "ctx": 32768, "gpu_layers": "all", "threads": 8, "kv_type": "int8", "flash_attn": "on", "parallel": 2, "engine": "strata", "draft": "off" },
+  "models": [
+    { "model_id": "qwen4-35b-a3b-strata-compact", "repo": "strata-engine/Qwen4-35B-A3B-Strata", "commit": "be0314cb8e869650794a139c336a62af475ec561",
+      "files": [
+        { "path": "Qwen4-35B-A3B-Compact.strata", "size": 11489329152, "sha256": "57bd0ebba1813cbbc0677803fe63ea35a09bb6131273da765a8a2dde979a4829" },
+        { "path": "tokenizer/tokenizer.json", "size": 13305274, "sha256": "acfb8b5f1aefe5b6705cb33f4bd82e0525efcd6c26658f26a15397696983262e" }
+      ],
+      "kind": "strata", "pack": "qwen4-35b-a3b-compact", "state": "ready", "size_bytes": 11502634426 }
+  ],
+  "jobs": [], "inflight": [], "local_pause": false,
+  "engines": [
+    { "id": "llama", "version": "b13056", "state": "ready", "kv_types": ["f16", "q8_0"], "drafting": true, "ctx_max": 262144, "max_parallel": 4 },
+    { "id": "strata", "version": "0.2.29", "state": "ready", "kv_types": ["int8"], "drafting": true, "ctx_max": 262144, "max_parallel": 4,
+      "packs": [ { "pack": "qwen4-35b-a3b-compact", "repo": "strata-engine/Qwen4-35B-A3B-Strata", "commit": "be0314cb8e869650794a139c336a62af475ec561",
+        "files": [ { "path": "Qwen4-35B-A3B-Compact.strata", "size": 11489329152, "sha256": "57bd0ebba1813cbbc0677803fe63ea35a09bb6131273da765a8a2dde979a4829" },
+                   { "path": "tokenizer/chat_template.jinja", "size": 11897, "sha256": "33d8fe1cbc49b3320af4afe54b00b9cb14dbf26745e2284fa601bbf46eb958e0" } ],
+        "ctx_max": 262144, "max_parallel": 4, "drafting": true, "label": "Compact" } ] }
+  ]
+}

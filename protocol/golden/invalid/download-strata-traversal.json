@@ -1,0 +1,2 @@
+{ "v": 1, "t": "cmd", "id": "c-01JCKZ3Q9X8YB7N6M5P4R3S2TA", "op": "download", "_reason": "a strata file name that climbs out of the model's folder",
+  "args": { "model_id": "m", "repo": "strata-engine/Qwen4-35B-A3B-Strata", "commit": "be0314cb8e869650794a139c336a62af475ec561", "files": ["tokenizer/../../x.json"], "kind": "strata" } }

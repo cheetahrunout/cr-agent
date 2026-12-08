@@ -48,7 +48,7 @@ func (e *Entry) imported() bool { return strings.HasPrefix(e.Repo, LocalOwner+"/
 
 // validImported is what an imported entry read from the index must also satisfy.
 func (e *Entry) validImported() bool {
-	if !e.imported() || e.Kind != "gguf" || len(e.Files) == 0 {
+	if !e.imported() || (e.Kind != "gguf" && e.Kind != protocol.KindStrata) || len(e.Files) == 0 {
 		return false
 	}
 	switch e.State {
@@ -78,6 +78,9 @@ type Found struct {
 	Files []string // every part, in order
 	Size  int64
 	Seen  []Stamp // each part as the scan saw it
+	// Pack is the Strata lock's pack the files make up, and Base its folder under the model folder; Files are then the
+	// pack's files, relative to the model folder.
+	Pack, Base string
 }
 
 // Stamp is a file's size and modified time at the moment it was looked at.
@@ -140,7 +143,12 @@ func schemaFile(rel string) bool {
 // its file ends up: a name the protocol allows, no link anywhere on the way, a plain file that Windows
 // itself says lies under the folder, and no second name for it elsewhere.
 func openConfined(root, rel string) (*os.File, os.FileInfo, error) {
-	if !schemaFile(rel) {
+	return openConfinedAs(root, rel, schemaFile)
+}
+
+// openConfinedAs is openConfined with the name rule of the file's kind.
+func openConfinedAs(root, rel string, validName func(string) bool) (*os.File, os.FileInfo, error) {
+	if !validName(rel) {
 		return nil, nil, errName
 	}
 	p := filepath.Join(root, filepath.FromSlash(rel))
@@ -241,10 +249,13 @@ func (m *Manager) Scan() Scan {
 	m.mu.Unlock()
 
 	out := Scan{Dir: root}
+	// Strata packs first: their files are not offered one by one (the PLE table is a GGUF file no engine loads alone).
+	packs, inPack := m.scanPacks(root, known)
+	out.Found, out.Refused = append(out.Found, packs.Found...), append(out.Refused, packs.Refused...)
 	var names []string
 	add := func(rel string) {
 		base := strings.ToLower(path.Base(rel))
-		if strings.HasSuffix(base, ".gguf") && !strings.HasPrefix(base, "mmproj") && !known[strings.ToLower(rel)] && len(names) < maxScan {
+		if strings.HasSuffix(base, ".gguf") && !strings.HasPrefix(base, "mmproj") && !known[strings.ToLower(rel)] && !inPack[strings.ToLower(rel)] && len(names) < maxScan {
 			names = append(names, rel)
 		}
 	}
@@ -359,7 +370,8 @@ func (m *Manager) Scan() Scan {
 // reason keeps a dialog's text to the agent's own strings: a raw system error carries a full path.
 func reason(err error) string {
 	switch {
-	case errors.Is(err, errName), errors.Is(err, errLink), errors.Is(err, errGGUF), errors.Is(err, errParts), errors.Is(err, errPartNo):
+	case errors.Is(err, errName), errors.Is(err, errLink), errors.Is(err, errGGUF), errors.Is(err, errParts), errors.Is(err, errPartNo),
+		errors.Is(err, errNotLock):
 		return err.Error()
 	}
 	return "it cannot be read"
@@ -414,7 +426,11 @@ func (m *Manager) Import(ctx context.Context, picks []Found, progress ImportProg
 			out = append(out, ImportResult{Key: k, Err: "it can no longer be added"})
 			continue
 		}
-		id, err := m.importOne(ctx, root, f, func(file string, done int64) { progress(file, base+done, total) })
+		importOne := m.importOne
+		if f.Pack != "" {
+			importOne = m.importPack
+		}
+		id, err := importOne(ctx, root, f, func(file string, done int64) { progress(file, base+done, total) })
 		base += f.Size
 		if err != nil {
 			why := reason(err)

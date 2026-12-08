@@ -1,0 +1,2 @@
+{ "v": 1, "t": "cmd.err", "id": "c-01JCKZ3Q9X8YB7N6M5P4R3S2T5", "code": "engine_unavailable", "field": "engine",
+  "message": "the Strata engine is not ready on this PC: the host has not turned Strata on" }

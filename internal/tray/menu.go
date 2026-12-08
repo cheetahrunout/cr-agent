@@ -35,6 +35,7 @@ const (
 	ActOwnServer     // the host wants the agent to relay to their own llama-server (ruling B88), or to change its address
 	ActManagedAgain  // the host wants the agent to manage models on this PC again
 	ActDriver        // the host wants to know which NVIDIA driver this version needs
+	ActStrata        // the host turns the Strata engine on or off (rulings B85, B89)
 )
 
 // Pending is a download waiting for the host's Allow or Deny.
@@ -65,6 +66,8 @@ type State struct {
 	OwnServer string
 	// OwnServerChoice offers the switch between the two in the menu. Off where the mode was set outside the tray (CR_SERVER).
 	OwnServerChoice bool
+	// Strata is the Strata engine's word for the menu ("off", "on", "being installed", ...); "" where there is none.
+	Strata string
 }
 
 // Item is one menu row.
@@ -135,6 +138,9 @@ func Menu(s State) []Item {
 			Item{Label: "Model folder…   " + s.ModelsDir, Action: ActModelFolder},
 			Item{Label: "Add model files…", Action: ActAddModels},
 		)
+		if s.Strata != "" {
+			items = append(items, Item{Label: "Strata engine…   " + s.Strata, Action: ActStrata})
+		}
 		if s.OwnServerChoice {
 			items = append(items, Item{Label: "Use my own llama-server…", Action: ActOwnServer})
 		}

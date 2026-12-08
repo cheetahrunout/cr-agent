@@ -6,6 +6,7 @@ package hftest
 
 import (
 	"bytes"
+	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -92,6 +93,14 @@ func (s *Server) AddRepo(id, commit string, gated bool, files map[string][]byte)
 		rp.sha[n] = SHA256(b)
 	}
 	s.repos[strings.ToLower(id)] = rp
+}
+
+// GitOID is git's object id of a file's bytes, as the tree API gives it for a file not in LFS.
+func GitOID(b []byte) string {
+	h := sha1.New()
+	fmt.Fprintf(h, "blob %d\x00", len(b))
+	h.Write(b)
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // SHA256 is the hex hash of b.
@@ -221,8 +230,8 @@ func (s *Server) tree(w http.ResponseWriter, r *http.Request, rp *repo) {
 	out := []map[string]any{{"type": "directory", "path": "sub", "size": 0}}
 	for _, n := range names[start:end] {
 		b := rp.files[n]
-		e := map[string]any{"type": "file", "path": n, "size": len(b), "oid": "0000"}
-		if strings.HasSuffix(n, ".gguf") {
+		e := map[string]any{"type": "file", "path": n, "size": len(b), "oid": GitOID(b)}
+		if strings.HasSuffix(n, ".gguf") || strings.HasSuffix(n, ".strata") || n == "tokenizer/tokenizer.json" {
 			e["lfs"] = map[string]any{"oid": rp.sha[n], "size": len(b), "pointerSize": 134}
 		}
 		out = append(out, e)

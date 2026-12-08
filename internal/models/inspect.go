@@ -68,6 +68,9 @@ func (f *Facts) Result() map[string]any {
 		},
 		"split_count": h.SplitCount,
 	}
+	// The model's own draft layers: above 0 it can draft ahead on llama.cpp (protocol 1.2 draft). Always said, 0 when the
+	// file has no such key: the hub reads a missing field from an agent with engines as 0.
+	r["nextn_layers"] = min(max(h.NextNLayers, 0), 64)
 	// Only the name the engine will look up: the hub compares it with hello.supported_pre_tokenizers.
 	// A name longer than 64 bytes is cut there; it is on no list either way, and neither is the cut one,
 	// since every real name is shorter.

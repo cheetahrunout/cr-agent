@@ -73,9 +73,13 @@ type Manifest struct {
 	LlamaCpp      LlamaCpp  `json:"llama_cpp"`
 	Files         []File    `json:"files"`
 	Archives      []Archive `json:"archives"`
-	KeyID         string    `json:"key_id"`
-	ReleasedAt    string    `json:"released_at"`
-	Notes         string    `json:"notes"`
+	// Optional are assets the updater fetches only when the host asked for them on the PC: Strata's two archives, carried
+	// as one file (rulings B85 and B89). Their contents are checked against strata.lock, not listed in Files. An agent
+	// before 0.2.9 ignores the field, so it never fetches them.
+	Optional   []Archive `json:"optional,omitempty"`
+	KeyID      string    `json:"key_id"`
+	ReleasedAt string    `json:"released_at"`
+	Notes      string    `json:"notes"`
 }
 
 var (
@@ -177,12 +181,36 @@ func (m *Manifest) Validate() error {
 	}
 	names := map[string]bool{}
 	for _, a := range m.Archives {
-		if !reAsset.MatchString(a.Name) || a.Size <= 0 || !reSHA.MatchString(a.SHA256) || names[strings.ToLower(a.Name)] {
+		if !reAsset.MatchString(a.Name) || a.Size <= 0 || !reSHA.MatchString(a.SHA256) || names[strings.ToLower(a.Name)] || OptionalAsset(a.Name) {
 			return fmt.Errorf("manifest: bad archive entry %q", a.Name)
 		}
 		names[strings.ToLower(a.Name)] = true
 	}
+	if len(m.Optional) > 4 {
+		return errors.New("manifest: too many optional assets")
+	}
+	for _, a := range m.Optional {
+		if !OptionalAsset(a.Name) || a.Size <= 0 || !reSHA.MatchString(a.SHA256) || names[strings.ToLower(a.Name)] {
+			return fmt.Errorf("manifest: bad optional entry %q", a.Name)
+		}
+		names[strings.ToLower(a.Name)] = true
+	}
 	return nil
+}
+
+var reOptional = regexp.MustCompile(`^strata-\d{1,3}\.\d{1,3}\.\d{1,3}-windows-amd64\.zip$`)
+
+// OptionalAsset reports a release file that is optional: the Strata asset.
+func OptionalAsset(name string) bool { return reOptional.MatchString(name) }
+
+// OptionalFile looks an optional asset up by its name.
+func (m *Manifest) OptionalFile(name string) (Archive, bool) {
+	for _, a := range m.Optional {
+		if a.Name == name {
+			return a, true
+		}
+	}
+	return Archive{}, false
 }
 
 // AgentPath is the agent binary's path in this release.
@@ -364,6 +392,10 @@ func Build(dist string, o BuildOptions) (*Manifest, error) {
 		if err != nil {
 			return nil, err
 		}
+		if OptionalAsset(name) { // listed with its hash; its contents are strata.lock's to check
+			m.Optional = append(m.Optional, Archive{Name: name, Size: size, SHA256: sum})
+			continue
+		}
 		m.Archives = append(m.Archives, Archive{Name: name, Size: size, SHA256: sum})
 		if strings.HasSuffix(name, ".zip") {
 			files, err := zipFiles(filepath.Join(dist, name))
@@ -375,6 +407,7 @@ func Build(dist string, o BuildOptions) (*Manifest, error) {
 	}
 	sort.Slice(m.Files, func(i, j int) bool { return m.Files[i].Path < m.Files[j].Path })
 	sort.Slice(m.Archives, func(i, j int) bool { return m.Archives[i].Name < m.Archives[j].Name })
+	sort.Slice(m.Optional, func(i, j int) bool { return m.Optional[i].Name < m.Optional[j].Name })
 	if err := m.Validate(); err != nil {
 		return nil, err
 	}
@@ -454,6 +487,16 @@ func CheckDist(dist string, m *Manifest) error {
 	listed := map[string]Archive{}
 	for _, a := range m.Archives {
 		listed[a.Name] = a
+	}
+	for _, a := range m.Optional {
+		listed[a.Name] = a
+		sum, size, err := HashFile(filepath.Join(dist, a.Name))
+		if err != nil {
+			return fmt.Errorf("%s: %w", a.Name, err)
+		}
+		if sum != a.SHA256 || size != a.Size {
+			return fmt.Errorf("%s does not match the manifest", a.Name)
+		}
 	}
 	ents, err := os.ReadDir(dist)
 	if err != nil {

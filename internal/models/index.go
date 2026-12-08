@@ -26,6 +26,19 @@ type Entry struct {
 	Files   []protocol.LocalFile `json:"files,omitempty"` // filled from Hugging Face's listing
 	State   string               `json:"state"`
 	ETags   map[string]string    `json:"etags,omitempty"` // validators for If-Range on resume
+	// Pack is the Strata lock's pack of a model of kind strata (rulings B85 and B89).
+	Pack string `json:"pack,omitempty"`
+	// Base is the folder, under the model folder, of a Strata pack the host added with Add model files: its files' paths
+	// are the pack's own (the model, tokenizer/...), relative to it. Empty for everything else.
+	Base string `json:"base,omitempty"`
+}
+
+// validName is the file name rule of a model's kind: a GGUF file, or a file of a Strata pack.
+func validName(kind, n string) bool {
+	if kind == protocol.KindStrata {
+		return protocol.ValidStrataFile(n)
+	}
+	return protocol.ValidGGUFFile(n)
 }
 
 type indexFile struct {
@@ -46,23 +59,29 @@ func (e *Entry) valid() bool {
 	if e == nil || !protocol.ValidModelID(e.ModelID) || !protocol.ValidRepo(e.Repo) || !reCommit.MatchString(e.Commit) {
 		return false
 	}
-	if e.Kind != "gguf" && e.Kind != "mmproj" {
+	if e.Kind != "gguf" && e.Kind != "mmproj" && e.Kind != protocol.KindStrata {
 		return false
 	}
 	if len(e.Names) < 1 || len(e.Names) > 16 || len(e.Files) > 16 {
 		return false
 	}
 	for _, n := range e.Names {
-		if !protocol.ValidGGUFFile(n) {
+		if !validName(e.Kind, n) {
 			return false
 		}
+	}
+	if (e.Kind == protocol.KindStrata) != (e.Pack != "") || (e.Base != "" && (e.Kind != protocol.KindStrata || !e.imported())) {
+		return false
+	}
+	if e.Kind == protocol.KindStrata && !e.validStrata() {
+		return false
 	}
 	if len(e.Files) != 0 && len(e.Files) != len(e.Names) {
 		return false
 	}
 	for i, f := range e.Files {
 		// Names is what was approved and Files[0] is what loads: they must be the same files.
-		if f.Path != e.Names[i] || !protocol.ValidGGUFFile(f.Path) || f.Size <= 0 || !reSHA.MatchString(f.SHA256) {
+		if f.Path != e.Names[i] || !validName(e.Kind, f.Path) || f.Size <= 0 || !reSHA.MatchString(f.SHA256) {
 			return false
 		}
 	}
@@ -80,6 +99,9 @@ func (e *Entry) valid() bool {
 // path in the index is relative to the model folder itself.
 func (e *Entry) dir(root string) string {
 	if e.imported() {
+		if e.Base != "" {
+			return filepath.Join(root, e.Base)
+		}
 		return root
 	}
 	owner, name, _ := strings.Cut(e.Repo, "/")
@@ -163,7 +185,7 @@ func removeFiles(root string, e *Entry, log *slog.Logger) {
 		return
 	}
 	for n := range names {
-		if !protocol.ValidGGUFFile(n) {
+		if !validName(e.Kind, n) {
 			continue
 		}
 		p := e.path(root, n)
@@ -176,7 +198,9 @@ func removeFiles(root string, e *Entry, log *slog.Logger) {
 			}
 		}
 		if sub := filepath.Dir(p); sub != dir {
-			os.Remove(sub) // only succeeds when empty
+			if noReparse(root, sub) == nil {
+				os.Remove(sub) // only succeeds when empty
+			}
 		}
 	}
 	for d := dir; d != root && strings.HasPrefix(d, root+string(filepath.Separator)); d = filepath.Dir(d) {

@@ -39,6 +39,12 @@ type Config struct {
 	MemLimit  uint64        // job memory cap, 0 = none
 	Deadline  time.Duration // load deadline (ruling B28: 5 min)
 	Log       *slog.Logger
+	// Engine is the engine to start: llama (also "") or strata (protocol 1.2 draft, rulings B85 and B89). What differs per
+	// engine is in kind.go; the job, the AppContainer, the private desktop, the socket, the owner check, the output filter
+	// and the stop are the same for both.
+	Engine string
+	// Strata is what a Strata start needs, every path resolved by the agent; set only for that engine.
+	Strata *StrataLaunch
 }
 
 // Engine is a running llama-server.
@@ -56,6 +62,9 @@ type Engine struct {
 	mu         sync.Mutex
 	tail       []string // last allowed lines, for error reports
 	pumpDone   chan struct{}
+
+	kind    *kind  // what differs per engine; nil is llama-server
+	cleanup func() // what a start left in the container's folder, removed at the stop
 }
 
 // Level is how the engine is isolated. There are these two and nothing weaker: no path in the agent
@@ -98,8 +107,12 @@ var ErrEngineOutOfMemory = fmt.Errorf("%w: out of GPU memory", ErrEngineExited)
 // reOutOfMemory is what the engine says then, in the lines the allow-list lets through.
 var reOutOfMemory = regexp.MustCompile(`(?i)out of memory|failed to allocate|unable to allocate`)
 
-// Start launches llama-server and returns once /health answers 200 and the port is owned by the child.
+// Start launches llama-server and returns once /health answers 200 and the port is owned by the child. A Strata start
+// (Config.Engine) goes its own way to the same end.
 func Start(ctx context.Context, c Config) (*Engine, error) {
+	if c.Engine == protocol.EngineStrata {
+		return startStrata(ctx, c)
+	}
 	log := c.Log
 	if log == nil {
 		log = slog.Default()
@@ -181,16 +194,19 @@ func (e *Engine) waitHealthy(ctx context.Context, deadline time.Duration) error 
 		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, e.base+"/health", nil)
 		req.Header.Set("Authorization", "Bearer "+e.key)
 		if resp, err := client.Do(req); err == nil {
-			io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+			body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 			resp.Body.Close()
-			if resp.StatusCode == http.StatusOK {
+			if e.kind.ready(resp.StatusCode, body) {
 				return nil
 			}
 		}
 		select {
 		case <-e.p.Done():
+			if e.kind != nil { // another program of the job (the bridge) still holds the output pipe: end them all
+				endJob(e.p)
+			}
 			<-e.pumpDone
-			if lines := e.lastLines(); reOutOfMemory.MatchString(lines) {
+			if lines := e.lastLines(); e.kind.outOfMemory(lines) {
 				return fmt.Errorf("%w (exit code %d): %s", ErrEngineOutOfMemory, e.p.ExitCode(), lines)
 			}
 			return fmt.Errorf("%w (exit code %#x): %s", ErrEngineExited, e.p.ExitCode(), e.lastLines())
@@ -294,8 +310,15 @@ func ProbeCUDA(engineDir string) (bool, error) {
 // Target is what the relay needs: the local base URL, the per-launch key and the alias.
 func (e *Engine) Target() (base, key, alias string) { return e.base, e.key, e.alias }
 
-// PID is the engine's process id.
+// PID is the engine's process id: llama-server, or Strata's server.
 func (e *Engine) PID() uint32 { return e.p.PID() }
+
+// PIDs is every process of the engine's job now, the processes its programs started included: Strata's engine, which holds
+// the CUDA context, is the server's child.
+func (e *Engine) PIDs() []uint32 { return jobPIDs(e.p) }
+
+// ID is the engine's protocol id: llama or strata.
+func (e *Engine) ID() string { return e.kind.id() }
 
 // PeakMemory is the most memory the engine's job ever had committed, in bytes.
 func (e *Engine) PeakMemory() uint64 { return e.p.PeakMemory() }
@@ -311,6 +334,9 @@ func (e *Engine) ExitCode() uint32 { return e.p.ExitCode() }
 // the job is the clean stop.
 func (e *Engine) Stop() {
 	peak := e.p.PeakMemory()
+	if e.kind != nil { // Strata's engine is in a job of its server's own, nested in this one: wait until all of it is gone
+		waitJobGone(e.p, 20*time.Second)
+	}
 	e.p.Kill()
 	select {
 	case <-e.pumpDone:
@@ -318,6 +344,9 @@ func (e *Engine) Stop() {
 	}
 	e.p.out.Close()
 	forgetSocket(e.socket)
+	if e.cleanup != nil {
+		e.cleanup()
+	}
 	e.log.Info("engine stopped", "pid", e.p.PID(), "suppressed_lines", e.suppressed.Load(), "peak_job_mb", peak>>20)
 }
 
@@ -331,7 +360,7 @@ func (e *Engine) pump(r io.Reader) {
 	sc.Buffer(make([]byte, 64*1024), 1024*1024)
 	for sc.Scan() {
 		line := strings.TrimRight(sc.Text(), "\r")
-		if !allowed(line) {
+		if !e.kind.allowed(line) {
 			e.suppressed.Add(1)
 			continue
 		}

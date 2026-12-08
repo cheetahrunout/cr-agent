@@ -65,6 +65,32 @@ socket, 4003 machine revoked (stop reconnecting).
 - Capability `parallel` (agent 0.2.8, ruling B74): a `load` may set `settings.parallel` to 1..4, the people sharing the engine at once. The engine gets `-np parallel -no-kvu`: each slot has `ctx / parallel` of the cache, and a request larger than its slot is refused by the engine without touching the others. An agent without the capability refuses `parallel` other than 1, so the hub offers sharing only to an agent that lists it. A hub older than this capability drops a `hello` that lists it, so the hub goes first.
 - Pre-tokenizers (agent 0.2.9, ruling B87): `hello.supported_pre_tokenizers` lists the `tokenizer.ggml.pre` names the pinned engine loads, and the `inspect` result carries the file's `pre_tokenizer` when its tokenizer is one the engine reads that key for (absent otherwise). A model loads when the name is absent, `default`, or on the list. The agent itself refuses any other before a download (after Hugging Face's listing, before the host is asked and before a byte is written) and before a load, with `cmd.err` code `unsupported` and field `pre_tokenizer`; a model already on the PC is left as it is and loads after an agent update. Both fields are optional and the hub goes first: it must accept them before an agent that sends them is released.
 
+## Engines, Strata and drafting ahead (1.2 draft, rulings B85 and B89)
+
+Additive and optional; the agent still says `proto` 1.0 in a managed `hello` (a connector says 1.1), and the capability
+`engines` is the gate. The hub's `welcome.proto` stays 1.1.
+
+- `hello.capabilities` gains `engines`; `hello.engines` lists every engine (at most 4): `{id: llama|strata, version, state:
+  ready|not_installed|unavailable, kv_types, drafting, ctx_max, max_parallel, packs?}`. llama is always `ready` (b13056,
+  `f16`/`q8_0`, drafting true). Strata (Windows only; absent elsewhere) is `not_installed` until the host turned it on in the
+  tray and it is installed from the agent's signed release, `unavailable` when the NVIDIA driver is below strata.lock's floor
+  or the host chose low integrity (Strata runs only in the AppContainer), else `ready`. Its `packs` come from strata.lock:
+  `{pack, repo, commit, files[{path, size, sha256}], ctx_max, max_parallel, drafting, label}`.
+- `settings` gains `engine` (`llama`|`strata`, absent is llama; the hub never sends it for llama) and `draft` (`off`|`on`,
+  absent is off); `kv_type` gains `int8`. llama takes `f16`/`q8_0` and `draft: on` only for a model whose header has NextN
+  layers (else `bad_setting` field `draft`, before the engine starts); it adds `--spec-type draft-mtp`. strata takes `int8`,
+  `gpu_layers: "all"`, no `n_cpu_moe` and no `chat_template` (each else `bad_setting`), `ctx` up to the pack's `ctx_max` with
+  at least 4096 a person (`ctx` is the whole context; Strata's `--max-ctx` is `ctx / parallel`), `parallel` up to the pack's
+  `max_parallel`; `threads` and `flash_attn` are accepted and not used. Strata drafts with one person only: with more,
+  `settings_in_use.draft` says `off`.
+- The `inspect` result always carries `nextn_layers` (0 when the file has no `<arch>.nextn_predict_layers`).
+- `download.kind` and a local model's `kind` gain `strata`; a strata download's files may have any extension (one folder at
+  most, as `tokenizer/tokenizer.json`), and the agent takes them only when repo, commit and files are a pack of its lock (the
+  MTP pack may be left out), each with the lock's size and SHA-256 and Hugging Face's own hash (LFS, or git's object id for a
+  small file). A local model of kind strata carries `pack`. The hub names no pack: the agent finds it.
+- `status.engine_id` names the engine of the loaded or loading model; a load's `cmd.done` result gains `engine` and
+  `engine_version`. `cmd.err.code` gains `engine_unavailable` (field `engine`): the engine asked for is not ready here.
+
 ## Connector mode (proto 1.1, ruling B88)
 
 A connector is an agent beside its host's own llama.cpp `llama-server` (any hardware, the host's own flags). It supervises no

@@ -1,0 +1,2 @@
+{ "v": 1, "t": "status", "engine": "loaded", "model_id": "qwen4-35b-a3b-strata-compact", "engine_id": "strata", "jobs": [], "local_pause": false,
+  "settings_in_use": { "ctx": 32768, "gpu_layers": "all", "threads": 8, "kv_type": "int8", "flash_attn": "on", "parallel": 1, "engine": "strata", "draft": "on" } }

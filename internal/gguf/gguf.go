@@ -79,6 +79,10 @@ type Header struct {
 	// and before a load (ruling B87).
 	TokenizerModel string
 	PreTokenizer   string
+	// NextNLayers is <arch>.nextn_predict_layers: the model's own draft layers (MTP), which llama-server's
+	// --spec-type draft-mtp drafts with. HasNextN says the key is there at all (protocol 1.2 draft).
+	NextNLayers int64
+	HasNextN    bool
 
 	Tensors    []Tensor
 	DataOffset uint64 // absolute offset of the data section
@@ -436,6 +440,9 @@ func Parse(src io.Reader, limit uint64, deadline time.Time) (*Header, error) {
 	h.ExpertCount = num(a + "expert_count")
 	h.ExpertUsedCount = num(a + "expert_used_count")
 	h.SSMState = num(a + "ssm.state_size")
+	if _, ok := kv[a+"nextn_predict_layers"]; ok {
+		h.HasNextN, h.NextNLayers = true, num(a+"nextn_predict_layers")
+	}
 	if v, ok := kv["tokenizer.ggml.tokens"]; ok && v.kind == tArray {
 		h.NVocab = int64(v.arrLen)
 	} else {

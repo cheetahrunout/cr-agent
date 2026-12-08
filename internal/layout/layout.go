@@ -5,6 +5,7 @@
 //	<root>\current.json               {version, previous, pending_since}, replaced atomically
 //	<root>\versions\<version>\        cragent.exe, launcher.exe (staged), manifest.json, manifest.json.minisig
 //	<root>\engine\<llama tag>\        llama-server.exe and its DLLs
+//	<root>\strata\<strata version>\   control\ and engine\, only where the host turned Strata on (rulings B85, B89)
 //	<root>\healthy.<version>          written by an agent that passed the health gate
 //	<root>\downloads\                 partial update archives
 //	<root>\models\, state\, logs\     the store of the agent (internal/store)
@@ -58,6 +59,12 @@ func LauncherExe(root string) string { return filepath.Join(root, "launcher.exe"
 
 // EngineDir is the folder of one engine build.
 func EngineDir(root, tag string) string { return filepath.Join(root, "engine", tag) }
+
+// StrataDir is the folder of one Strata release, installed from the agent's own signed release asset.
+func StrataDir(root, version string) string { return filepath.Join(root, "strata", version) }
+
+// BridgeExe is the bridge a Strata load runs beside Strata's server, shipped with each agent version.
+func BridgeExe(root, v string) string { return filepath.Join(root, "versions", v, "crbridge.exe") }
 
 // HealthyFile marks a version that passed the health gate.
 func HealthyFile(root, v string) string { return filepath.Join(root, "healthy."+v) }

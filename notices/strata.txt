@@ -1,0 +1,32 @@
+Third-party software that CR Agent installs when the host turns Strata on
+=========================================================================
+
+CR Agent's signed release carries Strata's own two release archives unchanged, as one optional file
+(strata-<version>-windows-amd64.zip). When the host turns Strata on, the agent unpacks them into
+<CR Agent folder>\strata\<version>\. Nothing in them is changed. Their licences:
+
+Strata (Control and the strata-q4-lite engine), https://github.com/Niko1221/Strata
+  MIT licence. The licence text is the LICENSE file of Strata's repository at the pinned release
+  (v0.2.29); it is not inside the two archives, so it is reproduced below.
+
+  [The text of Strata's LICENSE file at tag v0.2.29 goes here before a release carries Strata.]
+
+Python 3.12 (Control's own interpreter)
+  Python Software Foundation License. Text: strata\<version>\control\python\LICENSE.txt
+  The Python packages Control carries keep their own licences beside them under
+  strata\<version>\control\python\Lib\site-packages\*.dist-info.
+
+ggml / llama.cpp's gguf-py (copied unchanged into Control)
+  MIT licence, Copyright (c) 2023 Georgi Gerganov.
+  Text: strata\<version>\control\third_party\strata-gguf-py\LICENSE
+
+NVIDIA CUDA runtime (cuBLAS, linked into and shipped beside the engine)
+  NVIDIA software licence for the CUDA Toolkit redistributables.
+  Text: strata\<version>\components\shapes\q4_lite\engine\<build>\licenses\nvidia-cuda-runtime.txt
+
+Microsoft Visual C++ runtime (MSVCP140.dll, VCRUNTIME140.dll, VCRUNTIME140_1.dll)
+  Microsoft Visual C++ Redistributable licence.
+  Text: strata\<version>\components\shapes\q4_lite\engine\<build>\licenses\microsoft-vc-runtime.txt
+
+Code compiled into the engine programs (Zstandard decoder, BSD 3-Clause; stb_image, public domain or MIT)
+  Text: strata\<version>\components\shapes\q4_lite\engine\<build>\licenses\strata-static-components.txt

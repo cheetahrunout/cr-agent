@@ -6,13 +6,16 @@
 #   -DebugBuild   debug binaries (they trust the throwaway test key and have a console); never published
 #   -Scratch      the layout-check installer: no Start menu entry, no autostart, no uninstall entry, no compression
 #   -NoInstaller  only the binaries and the zips (when Inno Setup is not there)
+#   -StrataDl    a folder holding Strata's two archives, checked by scripts\fetch-strata.ps1: they are packed unchanged
+#                 as the release's optional Strata asset (rulings B85, B89). Without it the release carries no Strata.
 #   -RollbackTest the deliberately unhealthy release of PLAN ruling B27: this one agent never passes the
 #                 health gate, so the launcher must revert it. Linked in with -X main.sabotage=unhealthy-<version>;
 #                 nothing in the source changes, and the manifest's notes say what it is.
 #
 # Output, under -Out (default build\release\<version>):
 #   stage\                                   the install layout the installer packs
-#   dist\agent-<version>-windows-amd64.zip   entries versions/<version>/cragent.exe, versions/<version>/launcher.exe
+#   dist\agent-<version>-windows-amd64.zip   entries versions/<version>/cragent.exe, launcher.exe, crbridge.exe
+#   dist\strata-<strata>-windows-amd64.zip    with -StrataDl: Strata's two archives, listed in the manifest as optional
 #   dist\engine-<backend>-<tag>-windows-amd64.zip   entries engine/<tag>/...
 #   dist\CRAgent-Setup-<version>.exe
 #   dist\manifest.json                       unsigned: release_seq and key_id are set by the signer
@@ -26,6 +29,7 @@ param(
     [switch]$Scratch,
     [switch]$NoInstaller,
     [switch]$RollbackTest,
+    [string]$StrataDl = "",
     [string]$Notes = ""
 )
 $ErrorActionPreference = "Stop"
@@ -58,14 +62,20 @@ if ($DebugBuild) {
 }
 if ($RollbackTest) { $ldAgent += " -X main.sabotage=unhealthy-$Version" }
 $stamp = Join-Path $PSScriptRoot "stamp-version.ps1"
-$stamped = @("cmd\cragent", "cmd\launcher", "cmd\signtool")
+$stamped = @("cmd\cragent", "cmd\launcher", "cmd\signtool", "cmd\crbridge")
 try {
     & $stamp -Dir cmd\cragent -Version $Version -Description "CR Agent" -FileName cragent.exe
     & $stamp -Dir cmd\launcher -Version $Version -Description "CR Agent launcher" -FileName launcher.exe
     & $stamp -Dir cmd\signtool -Version $Version -Description "CR Agent release packing tool" -FileName signtool.exe
+    & $stamp -Dir cmd\crbridge -Version $Version -Description "CR Agent bridge to the Strata engine" -FileName crbridge.exe
     Run $Go ($common + @("-ldflags", $ldAgent, "-o", "$stage\versions\$Version\cragent.exe", "./cmd/cragent"))
     Run $Go ($common + @("-ldflags", $ldLauncher, "-o", "$stage\launcher.exe", "./cmd/launcher"))
     Copy-Item "$stage\launcher.exe" "$stage\versions\$Version\launcher.exe"
+    # The bridge runs inside the engine's sandbox beside Strata's server (ruling B85): a console program, started without a window.
+    $ldBridge = if ($DebugBuild) { "" } else { "-s -w" }
+    Run $Go ($common + @("-ldflags", $ldBridge, "-o", "$stage\versions\$Version\crbridge.exe", "./cmd/crbridge"))
+    # The licences of what the optional Strata asset installs (notices\strata.txt).
+    Copy-Item (Join-Path $repo "notices\strata.txt") "$stage\versions\$Version\NOTICES-strata.txt"
     # The tool that packs and hashes is always the plain console build.
     $toolBuild = @("build", "-trimpath")
     if ($DebugBuild) { $toolBuild += @("-tags", "debug") }
@@ -85,6 +95,12 @@ Get-ChildItem -Path $EngineDir -File -Recurse | Where-Object { $_.Name -ne "SHA2
 # 3. The two zips, with the entry paths the manifest lists.
 Run "$tools\signtool.exe" @("pack", "-out", "$dist\agent-$Version-windows-amd64.zip", "-prefix", "versions/$Version", "-dir", "$stage\versions\$Version")
 Run "$tools\signtool.exe" @("pack", "-out", "$dist\engine-$backend-$tag-windows-amd64.zip", "-prefix", "engine/$tag", "-dir", "$stage\engine\$tag")
+
+# 3b. Strata, optional: its two archives unchanged in one asset, checked against strata.lock by the packing tool.
+if ($StrataDl) {
+    $strataLock = Get-Content (Join-Path $repo "strata.lock") -Raw | ConvertFrom-Json
+    Run "$tools\signtool.exe" @("pack-strata", "-out", "$dist\$($strataLock.asset)", "-dl", $StrataDl)
+}
 
 # 4. The installer.
 if (-not $NoInstaller) {

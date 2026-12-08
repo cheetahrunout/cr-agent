@@ -200,12 +200,16 @@ type File struct {
 	Path   string
 	Size   int64
 	SHA256 string // lfs.oid; empty for a file that is not in LFS
+	// OID is git's object id of the file (SHA-1 of "blob <size>\0" and the bytes): for a file not in LFS, Hugging Face's
+	// only hash of it.
+	OID string
 }
 
 type treeEntry struct {
 	Type string `json:"type"`
 	Path string `json:"path"`
 	Size int64  `json:"size"`
+	OID  string `json:"oid"`
 	LFS  *struct {
 		OID  string `json:"oid"`
 		Size int64  `json:"size"`
@@ -214,6 +218,7 @@ type treeEntry struct {
 
 var (
 	reSHA256   = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	reSHA1     = regexp.MustCompile(`^[0-9a-f]{40}$`)
 	reLinkNext = regexp.MustCompile(`<([^>]+)>\s*;\s*rel="next"`)
 )
 
@@ -234,6 +239,9 @@ func (c *Client) Tree(ctx context.Context, repo, commit string) (map[string]File
 				continue
 			}
 			f := File{Path: e.Path, Size: e.Size}
+			if reSHA1.MatchString(e.OID) {
+				f.OID = e.OID
+			}
 			if e.LFS != nil && reSHA256.MatchString(e.LFS.OID) {
 				f.SHA256, f.Size = e.LFS.OID, e.LFS.Size
 			}

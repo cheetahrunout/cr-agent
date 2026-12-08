@@ -26,10 +26,12 @@ type Estimate struct {
 	Output    bool // the output layer is on the GPU
 	// Uncertain means the KV cache rests on the unknown-layout fallback: the header lacks what it takes.
 	Uncertain bool
+	// Draft is drafting ahead's own graphics memory (DraftBytes), 0 when the settings do not ask for it.
+	Draft int64
 }
 
 // Total is the sum.
-func (e Estimate) Total() int64 { return e.Weights + e.KV + e.Compute }
+func (e Estimate) Total() int64 { return e.Weights + e.KV + e.Compute + e.Draft }
 
 // kvBytes is the size of one KV cache element.
 func kvBytes(kvType string) float64 {
@@ -97,7 +99,41 @@ func For(h *gguf.Header, sizes map[string]int64, s protocol.Settings) Estimate {
 
 	// Compute buffer ≈ 256 MiB + 512 × n_vocab × 4 B.
 	e.Compute = 256<<20 + 512*h.NVocab*4
+	if s.Drafting() {
+		e.Draft = DraftBytes(h, s)
+	}
 	return e
+}
+
+// DraftBytes is the graphics memory drafting ahead adds on llama.cpp (--spec-type draft-mtp): a draft context of its own
+// beside the model, counted as a second compute buffer (256 MiB + 512 × n_vocab × 4 B) and the cache of one attention
+// layer over the whole context (the draft layer's own). The draft layer's weights are the model's blk tensors and are in
+// Weights already. Measured on b13056 with Qwen3.8-27B UD-Q5_K_XL at 32k (docs/mtp-measurements.md): 637 MiB with one slot
+// and 676 MiB with four (f16), 636 MiB (q8_0); this gives 869 MiB and 809 MiB there, 28 to 37 % above (measured again in the agent's
+// AppContainer, docs/strata.md: 636 MiB with one slot, 627 MiB with the q8_0 cache). The number of slots
+// does not change it: -no-kvu splits the same context.
+func DraftBytes(h *gguf.Header, s protocol.Settings) int64 {
+	n := 256<<20 + 512*h.NVocab*4
+	heads := h.HeadCountKV
+	for _, v := range h.HeadCountKVByBlock {
+		heads = max(heads, v)
+	}
+	if heads <= 0 {
+		heads = h.HeadCount
+	}
+	k, v := h.KeyLength, h.ValueLength
+	if k <= 0 && h.HeadCount > 0 {
+		k = h.EmbeddingLength / h.HeadCount
+	}
+	if v <= 0 {
+		v = k
+	}
+	if heads > 0 && k > 0 {
+		n += int64(float64(heads*(k+v)) * kvBytes(s.KVType) * float64(s.Ctx))
+	} else {
+		n += int64(float64(2*h.EmbeddingLength) * kvBytes(s.KVType) * float64(s.Ctx)) // the unknown-layout width
+	}
+	return n
 }
 
 // RAMFor is what a load keeps in RAM with these settings, in bytes: every weight that does not go to

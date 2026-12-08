@@ -47,6 +47,9 @@ type Config struct {
 	// PairCodeRefused is the SHA-256 of a pairing code from CR_PAIR_CODE that the hub refused, so a restart with the same
 	// variable does not spend another attempt on it (ruling B86).
 	PairCodeRefused string `json:"pair_code_refused,omitempty"`
+	// Strata is the host's own click in the tray: Strata is on, fetched from the agent's signed release (rulings B85 and
+	// B89). The hub cannot set or read it; hello says only whether the engine is ready.
+	Strata bool `json:"strata,omitempty"`
 }
 
 // Names of the secrets and state files.

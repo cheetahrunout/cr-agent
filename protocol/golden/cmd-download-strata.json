@@ -1,0 +1,4 @@
+{ "v": 1, "t": "cmd", "id": "c-01JCKZ3Q9X8YB7N6M5P4R3S2T7", "op": "download",
+  "args": { "model_id": "qwen4-35b-a3b-strata-compact", "repo": "strata-engine/Qwen4-35B-A3B-Strata", "commit": "be0314cb8e869650794a139c336a62af475ec561",
+    "files": ["Qwen4-35B-A3B-Compact.strata", "Qwen4-35B-A3B-PLE-Q4.gguf", "Qwen4-35B-A3B-MTP-ptq-e45bb9529f2e.strata", "tokenizer/tokenizer.json",
+      "tokenizer/tokenizer_config.json", "tokenizer/chat_template.jinja", "tokenizer/generation_config.json"], "kind": "strata" } }

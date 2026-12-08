@@ -3,8 +3,9 @@
 ; Per user, no admin. Installs into %LOCALAPPDATA%\cr-agent, or a folder the host chooses at the first install:
 ;   launcher.exe                 the stable launcher (Start menu and autostart point at it)
 ;   current.json                 {"version": "<this version>"}, written after the files are in place
-;   versions\<version>\          cragent.exe and the launcher this release ships
+;   versions\<version>\          cragent.exe, the launcher and the Strata bridge this release ships
 ;   engine\<llama tag>\          llama-server.exe and its DLLs, as in the official llama.cpp zips
+;   strata\<strata version>\     not installed here: the agent fetches it from its own signed release when the host turns Strata on
 ;
 ; Built by scripts\build-installer.ps1, which stages the files and passes:
 ;   /DAppVersion=0.1.0 /DLlamaTag=b13056 /DStage=<folder laid out as above> /DOutDir=<folder>
@@ -85,6 +86,7 @@ Filename: "{app}\launcher.exe"; Description: "Start CR Agent now"; WorkingDir: "
 ; Everything the agent wrote, except the model folder: models are large and the host's own.
 Type: filesandordirs; Name: "{app}\versions"
 Type: filesandordirs; Name: "{app}\engine"
+Type: filesandordirs; Name: "{app}\strata"
 Type: filesandordirs; Name: "{app}\downloads"
 Type: filesandordirs; Name: "{app}\logs"
 Type: filesandordirs; Name: "{app}\state"

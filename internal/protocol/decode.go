@@ -227,8 +227,8 @@ func (s *Settings) Validate() *FieldError {
 		return &FieldError{"gpu_layers", "must be \"all\" or 0..1024"}
 	case s.Threads < 1 || s.Threads > 256:
 		return &FieldError{"threads", "must be 1..256"}
-	case s.KVType != "f16" && s.KVType != "q8_0":
-		return &FieldError{"kv_type", "must be f16 or q8_0"}
+	case s.KVType != "f16" && s.KVType != "q8_0" && s.KVType != "int8":
+		return &FieldError{"kv_type", "must be f16, q8_0 or int8"}
 	case s.FlashAttn != "on" && s.FlashAttn != "auto":
 		return &FieldError{"flash_attn", "must be on or auto"}
 	case s.NCPUMoE != nil && (*s.NCPUMoE < 0 || *s.NCPUMoE > 1024):
@@ -237,8 +237,31 @@ func (s *Settings) Validate() *FieldError {
 		return &FieldError{"chat_template", "must be a built-in template name"}
 	case s.Parallel != nil && (*s.Parallel < 1 || *s.Parallel > 4):
 		return &FieldError{"parallel", "must be 1..4"}
+	case s.Engine != "" && s.Engine != EngineLlama && s.Engine != EngineStrata:
+		return &FieldError{"engine", "must be llama or strata"}
+	case s.Draft != "" && s.Draft != DraftOff && s.Draft != DraftOn:
+		return &FieldError{"draft", "must be off or on"}
 	}
 	return nil
+}
+
+// ValidStrataFile checks a file name of a strata download (protocol 1.2 draft, as the hub built it): one or two segments of
+// [A-Za-z0-9._-], no "..", no segment ending in '.' or ' ', no Windows device names, any extension. The agent then takes
+// only the files its Strata lock lists for that pack, with that size and hash.
+func ValidStrataFile(s string) bool {
+	if s == "" || strings.Contains(s, "..") || strings.ContainsAny(s, `\:`) {
+		return false
+	}
+	segs := strings.Split(s, "/")
+	if len(segs) > 2 {
+		return false
+	}
+	for _, seg := range segs {
+		if !reSeg.MatchString(seg) || badSegment(seg) {
+			return false
+		}
+	}
+	return true
 }
 
 // strict decodes b into v rejecting unknown fields and trailing data.
@@ -360,11 +383,11 @@ func decodeCmd(b []byte, h head) (Frame, error) {
 				return bad("commit", "invalid")
 			case len(a.Files) < 1 || len(a.Files) > 16:
 				return bad("files", "1..16 files")
-			case a.Kind != "gguf" && a.Kind != "mmproj":
-				return bad("kind", "must be gguf or mmproj")
+			case a.Kind != "gguf" && a.Kind != "mmproj" && a.Kind != KindStrata:
+				return bad("kind", "must be gguf, mmproj or strata")
 			}
 			for _, f := range a.Files {
-				if !ValidGGUFFile(f) {
+				if a.Kind == KindStrata && !ValidStrataFile(f) || a.Kind != KindStrata && !ValidGGUFFile(f) {
 					return bad("files", "invalid file name")
 				}
 			}

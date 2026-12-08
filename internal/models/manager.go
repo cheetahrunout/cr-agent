@@ -129,6 +129,7 @@ type job struct {
 	total   int64
 	waiters []func(Outcome)
 	pause   context.CancelCauseFunc // cancels the transfer in flight, not the job
+	gitOIDs map[string]string       // a Strata file outside LFS: Hugging Face's git object id, checked once it is in
 
 	done atomic.Int64
 }
@@ -284,7 +285,7 @@ func (m *Manager) Models() []protocol.LocalModel {
 	defer m.mu.Unlock()
 	out := make([]protocol.LocalModel, 0, len(m.index))
 	for _, e := range m.index {
-		lm := protocol.LocalModel{ModelID: e.ModelID, Repo: e.Repo, Commit: e.Commit, Kind: e.Kind, State: e.State}
+		lm := protocol.LocalModel{ModelID: e.ModelID, Repo: e.Repo, Commit: e.Commit, Kind: e.Kind, State: e.State, Pack: e.Pack}
 		var size int64
 		for _, f := range e.Files {
 			lm.Files = append(lm.Files, f)
@@ -357,12 +358,21 @@ func (m *Manager) Download(a *protocol.DownloadArgs, onDone func(Outcome)) {
 		return
 	}
 	for _, f := range a.Files {
-		if !protocol.ValidGGUFFile(f) {
+		if !validName(a.Kind, f) {
 			onDone(Outcome{Err: &Error{Code: protocol.ErrBadArgs, Field: "files", Message: "invalid file name"}})
 			return
 		}
 	}
-	if err := setNames(a.Files); err != nil {
+	pack := ""
+	if a.Kind == protocol.KindStrata {
+		// Only the files the Strata lock lists for a pack, at its commit (rulings B85 and B89); nothing is looked up first.
+		p, why := strataPackOf(a.Repo, a.Commit, a.Files)
+		if p == nil {
+			onDone(Outcome{Err: &Error{Code: protocol.ErrDenied, Field: "files", Message: why}})
+			return
+		}
+		pack = p.Pack
+	} else if err := setNames(a.Files); err != nil {
 		onDone(Outcome{Err: &Error{Code: protocol.ErrUnsupported, Field: "files", Message: err.Error()}})
 		return
 	}
@@ -399,7 +409,7 @@ func (m *Manager) Download(a *protocol.DownloadArgs, onDone func(Outcome)) {
 	if e != nil && !sameRequest(e, a) {
 		old = e
 	}
-	ne := &Entry{ModelID: a.ModelID, Repo: a.Repo, Commit: a.Commit, Kind: a.Kind, Names: append([]string(nil), a.Files...), State: StateDownloading}
+	ne := &Entry{ModelID: a.ModelID, Repo: a.Repo, Commit: a.Commit, Kind: a.Kind, Names: append([]string(nil), a.Files...), State: StateDownloading, Pack: pack}
 	if e != nil && sameRequest(e, a) {
 		ne.Files, ne.ETags = e.Files, e.ETags
 	}
@@ -577,6 +587,8 @@ func (m *Manager) ResolveProgress(modelID string, progress HashProgress) (*Loada
 		return nil, &Error{Code: protocol.ErrNotFound, Field: "model_id", Message: "model not on this PC"}
 	case state != StateReady:
 		return nil, &Error{Code: protocol.ErrNotFound, Field: "model_id", Message: "model is not ready (" + state + ")"}
+	case kind == protocol.KindStrata:
+		return nil, errf(protocol.ErrUnsupported, "a Strata pack loads on the Strata engine only")
 	case kind != "gguf":
 		return nil, errf(protocol.ErrUnsupported, "a projector cannot be loaded on its own")
 	}
@@ -876,7 +888,7 @@ func sweepOldPartials(root string, maxAge time.Duration) {
 			return
 		}
 		for _, d := range ents {
-			if d.Type()&os.ModeType != 0 || !strings.HasSuffix(d.Name(), ".gguf.part") {
+			if d.Type()&os.ModeType != 0 || !(strings.HasSuffix(d.Name(), ".gguf.part") || strings.HasSuffix(d.Name(), ".strata.part")) {
 				continue
 			}
 			if info, err := d.Info(); err == nil && info.ModTime().Before(cut) {

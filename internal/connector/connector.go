@@ -761,6 +761,19 @@ func cut(s string, n int) string {
 // reached (the old model is not out yet) is asked again every LoadPoll. progress is called on each look. A model the server
 // marks failed ends it with ErrLoadFailed; ctx bounds the whole of it.
 func (s *Server) Load(ctx context.Context, id string, progress func()) error {
+	return ended(ctx, s.load(ctx, id, progress))
+}
+
+// ended says why a command over ctx stopped: when its time ran out while a call to the server was under way, that call fails
+// as if the server were gone, but the cause is the deadline, and the hub is told that.
+func ended(ctx context.Context, err error) error {
+	if err != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return err
+}
+
+func (s *Server) load(ctx context.Context, id string, progress func()) error {
 	name, ok := s.Name(id)
 	if !ok {
 		return ErrUnknownModel
@@ -844,6 +857,10 @@ func (s *Server) Load(ctx context.Context, id string, progress func()) error {
 // Unload asks a router-mode server to unload every model it has in, and returns once none of them reads loaded or loading,
 // or when ctx ends. A single-model server is left as it is.
 func (s *Server) Unload(ctx context.Context) error {
+	return ended(ctx, s.unloadAll(ctx))
+}
+
+func (s *Server) unloadAll(ctx context.Context) error {
 	entries, router, _, err := s.list(ctx)
 	if err != nil {
 		s.Kick()

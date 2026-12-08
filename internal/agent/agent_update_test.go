@@ -190,7 +190,7 @@ func TestRollbackNotice(t *testing.T) {
 // Engine files that are not the signed ones are never run.
 func TestEngineCheckBlocksLoad(t *testing.T) {
 	w := newWorldWith(t, func(c *Config) {
-		c.EngineCheck = func() error { return errors.New("engine/b12125/llama-server.exe does not match the signed release") }
+		c.EngineCheck = func() error { return errors.New("engine/b13056/llama-server.exe does not match the signed release") }
 	})
 	h, _ := w.connect()
 	w.a.cfg.LocalModelID, w.a.cfg.LocalModelPath = "smollm2-360m-q8_0", "local.gguf"

@@ -134,9 +134,10 @@ func (l *Lock) KnowsPre(pre string) bool {
 	return false
 }
 
-// bpeTokenizers are the tokenizer.ggml.model values for which llama.cpp b12125 looks up
-// tokenizer.ggml.pre (llama_vocab::impl::load). The engine ignores the key for every other tokenizer
-// ("gemma4" sets its own name), so a stray name in such a file must not stop a model that loads.
+// bpeTokenizers are the tokenizer.ggml.model values for which llama.cpp b13056 looks up
+// tokenizer.ggml.pre (llama_vocab::impl::load, the same three as at b12125). The engine ignores the key
+// for every other tokenizer ("gemma4" sets its own name), so a stray name in such a file must not stop
+// a model that loads.
 // Read that function again when the engine moves.
 var bpeTokenizers = map[string]bool{"gpt2": true, "hybriddna": true, "whitespace": true}
 

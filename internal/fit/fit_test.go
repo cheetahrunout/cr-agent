@@ -193,7 +193,8 @@ func TestCheck(t *testing.T) {
 	}
 }
 
-// Calibration against loads measured on the RTX 5090 with llama.cpp b12125 (docs/m0-findings.md).
+// Calibration against loads measured on the RTX 5090 with llama.cpp b12125 (docs/m0-findings.md); b13056
+// gives the same memory to within 15 MiB (docs/fit-measurements.md).
 func TestAgainstMeasuredLoads(t *testing.T) {
 	for _, c := range []struct {
 		path       string

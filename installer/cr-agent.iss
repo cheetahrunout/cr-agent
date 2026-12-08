@@ -7,7 +7,7 @@
 ;   engine\<llama tag>\          llama-server.exe and its DLLs, as in the official llama.cpp zips
 ;
 ; Built by scripts\build-installer.ps1, which stages the files and passes:
-;   /DAppVersion=0.1.0 /DLlamaTag=b12125 /DStage=<folder laid out as above> /DOutDir=<folder>
+;   /DAppVersion=0.1.0 /DLlamaTag=b13056 /DStage=<folder laid out as above> /DOutDir=<folder>
 ;   /DScratch   a variant for checking the layout: no Start menu entry, no autostart, no uninstall
 ;               entry in Windows, no compression. It is never published.
 

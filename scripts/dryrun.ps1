@@ -53,7 +53,7 @@ foreach ($v in "0.1.0", "0.1.1", "0.1.2", "0.1.3") {
     $d = "$dist\v$v"
     New-Item -ItemType Directory -Force $d | Out-Null
     Run "$bin\signtool.exe" @("pack", "-out", "$d\agent-$v-windows-amd64.zip", "-prefix", "versions/$v", "-dir", "$bin\$v", "cragent.exe", "launcher.exe")
-    Run "$bin\signtool.exe" @("pack", "-out", "$d\engine-cuda13-b12125-windows-amd64.zip", "-prefix", "engine/b12125", "-dir", $engineSrc)
+    Run "$bin\signtool.exe" @("pack", "-out", "$d\engine-cuda13-b13056-windows-amd64.zip", "-prefix", "engine/b13056", "-dir", $engineSrc)
     Run "$bin\signtool.exe" @("manifest", "-dist", $d, "-version", $v)
     if ($prev) { Run "$bin\signtool.exe" @("sign", "-dist", $d, "-prev", "$dist\v$prev\manifest.json", "-test-key") }
     else { Run "$bin\signtool.exe" @("sign", "-dist", $d, "-first", "-test-key") }
@@ -69,9 +69,9 @@ $i = [int]($m.Length / 2); $m[$i] = $m[$i] -bxor 1
 
 # 3. The scratch install, as the installer leaves it: launcher, one version, the engine, the pointer.
 Copy-Item "$bin\launcher.exe" "$root\launcher.exe"
-New-Item -ItemType Directory -Force "$root\versions\0.1.0", "$root\engine\b12125" | Out-Null
+New-Item -ItemType Directory -Force "$root\versions\0.1.0", "$root\engine\b13056" | Out-Null
 Copy-Item "$bin\0.1.0\cragent.exe", "$bin\0.1.0\launcher.exe" "$root\versions\0.1.0\"
-Copy-Item "$engineSrc\*" "$root\engine\b12125\"
+Copy-Item "$engineSrc\*" "$root\engine\b13056\"
 [IO.File]::WriteAllText("$root\current.json", '{"version":"0.1.0"}', (New-Object Text.UTF8Encoding($false)))
 
 # 4. The fake hub (pairing, socket, release server), then the launcher.

@@ -42,7 +42,7 @@ function Run($exe, [string[]]$arguments) {
 
 $lock = Get-Content (Join-Path $repo "engine.lock") -Raw | ConvertFrom-Json
 $tag = $lock.llama_tag
-$backend = ($lock.backend -replace '[^a-z0-9]', '' -replace '\d$', '')   # cuda-13.4 -> cuda13
+$backend = ($lock.backend -replace '[^a-z0-9]', '' -replace '\d$', '')   # cuda-13.5 -> cuda13
 $stage = Join-Path $Out "stage"; $dist = Join-Path $Out "dist"; $tools = Join-Path $Out "tools"
 if (Test-Path $Out) { Remove-Item -Recurse -Force $Out }
 New-Item -ItemType Directory -Force "$stage\versions\$Version", "$stage\engine\$tag", $dist, $tools | Out-Null

@@ -36,7 +36,7 @@ func TestBuildAndVerify(t *testing.T) {
 	if len(m.Files) != 4 || len(m.Archives) != 2 || m.AgentPath() != "versions/0.1.1/cragent.exe" || m.KeyID != sign.ThrowawayKeyID {
 		t.Fatalf("manifest %+v", m)
 	}
-	if f, ok := m.File("engine/b12125/ggml-cuda.dll"); !ok || f.Size != 5000 {
+	if f, ok := m.File("engine/b13056/ggml-cuda.dll"); !ok || f.Size != 5000 {
 		t.Fatalf("engine file %+v", f)
 	}
 	if err := release.CheckDist(dir, m); err != nil {
@@ -165,7 +165,7 @@ func TestCheckDistFailsClosed(t *testing.T) {
 	}
 	os.Remove(filepath.Join(dir, "extra.zip"))
 	// A missing archive.
-	os.Remove(filepath.Join(dir, reltest.EngineZip("b12125")))
+	os.Remove(filepath.Join(dir, reltest.EngineZip("b13056")))
 	if err := release.CheckDist(dir, m); err == nil {
 		t.Error("a missing archive passed")
 	}
@@ -185,11 +185,11 @@ func TestPack(t *testing.T) {
 	os.WriteFile(filepath.Join(src, "llama-server.exe"), []byte("engine"), 0o755)
 	os.WriteFile(filepath.Join(src, "sub", "x.dll"), []byte("dll"), 0o644)
 	out := t.TempDir()
-	a, b := filepath.Join(out, "engine-cuda13-b12125-windows-amd64.zip"), filepath.Join(out, "again.zip")
-	if err := release.Pack(a, "engine/b12125", src, nil); err != nil {
+	a, b := filepath.Join(out, "engine-cuda13-b13056-windows-amd64.zip"), filepath.Join(out, "again.zip")
+	if err := release.Pack(a, "engine/b13056", src, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := release.Pack(b, "engine/b12125", src, nil); err != nil {
+	if err := release.Pack(b, "engine/b13056", src, nil); err != nil {
 		t.Fatal(err)
 	}
 	ba, _ := os.ReadFile(a)
@@ -205,7 +205,7 @@ func TestPack(t *testing.T) {
 	if err := release.Pack(filepath.Join(out, "agent-0.1.1-windows-amd64.zip"), "versions/0.1.1", agentDir, []string{"cragent.exe", "launcher.exe"}); err != nil {
 		t.Fatal(err)
 	}
-	m, err := release.Build(out, release.BuildOptions{Version: "0.1.1", ReleaseSeq: 1, Protocol: "1.0", LlamaCpp: release.LlamaCpp{Tag: "b12125"},
+	m, err := release.Build(out, release.BuildOptions{Version: "0.1.1", ReleaseSeq: 1, Protocol: "1.0", LlamaCpp: release.LlamaCpp{Tag: "b13056"},
 		KeyID: sign.ThrowawayKeyID, ReleasedAt: time.Unix(1793870000, 0)})
 	if err != nil {
 		t.Fatal(err)
@@ -214,11 +214,11 @@ func TestPack(t *testing.T) {
 	for _, f := range m.Files {
 		paths = append(paths, f.Path)
 	}
-	if got := strings.Join(paths, " "); got != "engine/b12125/llama-server.exe engine/b12125/sub/x.dll versions/0.1.1/cragent.exe versions/0.1.1/launcher.exe" {
+	if got := strings.Join(paths, " "); got != "engine/b13056/llama-server.exe engine/b13056/sub/x.dll versions/0.1.1/cragent.exe versions/0.1.1/launcher.exe" {
 		t.Fatalf("files %s", got)
 	}
 	os.WriteFile(filepath.Join(src, "NUL.dll"), []byte("x"), 0o644)
-	if err := release.Pack(filepath.Join(out, "bad.zip"), "engine/b12125", src, []string{"NUL.dll"}); err == nil {
+	if err := release.Pack(filepath.Join(out, "bad.zip"), "engine/b13056", src, []string{"NUL.dll"}); err == nil {
 		t.Fatal("a device name was packed")
 	}
 }

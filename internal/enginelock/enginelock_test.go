@@ -7,16 +7,16 @@ import (
 
 func TestPinned(t *testing.T) {
 	l := Pinned()
-	if l.Tag != "b12125" || len(l.Archives) != 2 {
+	if l.Tag != "b13056" || len(l.Archives) != 2 {
 		t.Fatalf("pin %+v", l)
 	}
 	for _, a := range l.Archives {
-		if !strings.Contains(a.Name, "win-cuda-13.4-x64") {
-			t.Errorf("archive %q is not the Windows CUDA 13.4 build", a.Name)
+		if !strings.Contains(a.Name, "win-cuda-13.5-x64") {
+			t.Errorf("archive %q is not the Windows CUDA 13.5 build", a.Name)
 		}
 	}
 	// Architectures seen on this project so far, and one that must not be there.
-	for _, a := range []string{"llama", "qwen2", "qwen3", "qwen3moe", "qwen35moe", "gemma3", "gpt-oss"} {
+	for _, a := range []string{"llama", "qwen2", "qwen3", "qwen3moe", "qwen35", "qwen35moe", "qwen4exp", "gemma3", "gpt-oss"} {
 		if !l.Supports(a) {
 			t.Errorf("architecture %q missing from the generated list", a)
 		}
@@ -26,16 +26,16 @@ func TestPinned(t *testing.T) {
 	}
 }
 
-// The pre-tokenizer list of b12125 (ruling B87): the names of the models in use load, and qwen4, the
-// name Unsloth's Qwen4 files carry, is the one this engine fails on.
+// The pre-tokenizer list of b13056 (ruling B87): the names of the models in use load, among them qwen4,
+// the name Unsloth's Qwen4 files carry, on which b12125 failed. A made-up name is not on it.
 func TestPinnedPreTokenizers(t *testing.T) {
 	l := Pinned()
-	for _, p := range []string{"qwen2", "qwen35", "llama-bpe", "gpt-4o", "deepseek-v3", "gemma4", "default", ""} {
+	for _, p := range []string{"qwen2", "qwen35", "qwen4", "llama-bpe", "gpt-4o", "deepseek-v3", "gemma4", "default", ""} {
 		if !l.KnowsPre(p) {
 			t.Errorf("pre-tokenizer %q missing from the generated list", p)
 		}
 	}
-	if l.KnowsPre("qwen4") || l.KnowsPre("Qwen35") || len(l.PreTokenizers()) < 50 {
+	if l.KnowsPre("zzzzzz") || l.KnowsPre("Qwen35") || len(l.PreTokenizers()) < 50 {
 		t.Errorf("pre-tokenizer list wrong: %d entries", len(l.PreTokenizers()))
 	}
 	for _, p := range l.PreTokenizers() {
@@ -63,8 +63,9 @@ func TestPreTokenizerOf(t *testing.T) {
 }
 
 // The allow-list lets through what the agent needs and nothing that could carry a prompt (ruling B16).
-// The lines are real output of b12125. A line is allowed by the function that wrote it, never by
-// the words in it: the engine's request-time lines quote the request.
+// The lines are real output of b12125; b13056 writes them in the same form (docs/engine-update-notes.md).
+// A line is allowed by the function that wrote it, never by the words in it: the engine's request-time
+// lines quote the request.
 func TestStderrAllowList(t *testing.T) {
 	l := Pinned()
 	for _, line := range []string{

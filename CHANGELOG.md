@@ -4,7 +4,9 @@ Add a section here for every release, newest first: scripts\build-release.ps1 re
 
 ## 0.2.9
 
-- A model that needs a newer engine than this agent has, such as the first Qwen4 files, is now refused before its download, or at the latest a few MB into it, with a message that says so, instead of downloading tens of GB and then failing every load. A model like that which is already on your PC stays as it is, and loads after an agent update.
+- Qwen4 models now load. The engine is now llama.cpp b13056, so Qwen4 files that failed with an engine error before, including those already on your PC, load after this update without being downloaded again.
+- The new engine needs a recent NVIDIA driver: version 580 or newer for RTX 30, 40 and 50 cards, and the 620 series or newer for older cards such as the RTX 20 series. Update your driver before installing this version if it is older. With a driver that is too old, models do not load: the agent never runs them on the processor instead.
+- A model that needs a newer engine than this agent has is now refused before its download, or at the latest a few MB into it, with a message that says so, instead of downloading tens of GB and then failing every load. A model like that which is already on your PC stays as it is, and loads after an agent update.
 - After a failed load the tray now says sharing · last load failed instead of engine error. Your PC is still shared, and another model can load.
 - Open log folder in the tray opens the folder with all of the agent's logs, so you can send them together. About shows where that folder is.
 - On a PC with more than one graphics card, the card you pick in the hub is now always the card the engine uses. Before, CUDA could count the cards in another order and use the other one.

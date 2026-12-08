@@ -49,30 +49,33 @@ func TestInspectPreTokenizer(t *testing.T) {
 	}
 }
 
-// A model the pinned engine cannot load stops a few MB into its download; one it can load downloads.
+// A model the pinned engine cannot load stops a few MB into its download; one it can load downloads,
+// among them Qwen4's qwen4, which b12125 did not know and b13056 does.
 func TestDownloadStopsAtUnknownPreTokenizer(t *testing.T) {
 	e := newEnv(t)
-	q4, q35 := qwenFile("qwen4"), qwenFile("qwen35")
-	e.srv.AddRepo("unsloth/Qwen4-GGUF", commitA, false, map[string][]byte{"Q4.gguf": q4, "Q35.gguf": q35})
-	o := e.download(args("qwen4-q4", "unsloth/Qwen4-GGUF", commitA, "Q4.gguf"))
-	if o.Err == nil || o.Err.Code != protocol.ErrUnsupported || o.Err.Field != "pre_tokenizer" || !bytes.Contains([]byte(o.Err.Message), []byte("'qwen4'")) {
+	q5, q4, q35 := qwenFile("qwen5"), qwenFile("qwen4"), qwenFile("qwen35")
+	e.srv.AddRepo("unsloth/Qwen5-GGUF", commitA, false, map[string][]byte{"Q5.gguf": q5, "Q4.gguf": q4, "Q35.gguf": q35})
+	o := e.download(args("qwen5-q4", "unsloth/Qwen5-GGUF", commitA, "Q5.gguf"))
+	if o.Err == nil || o.Err.Code != protocol.ErrUnsupported || o.Err.Field != "pre_tokenizer" || !bytes.Contains([]byte(o.Err.Message), []byte("'qwen5'")) {
 		t.Fatalf("got %+v", o.Err)
 	}
-	final := filepath.Join(e.root, "unsloth", "Qwen4-GGUF", commitA[:12], "Q4.gguf")
+	final := filepath.Join(e.root, "unsloth", "Qwen5-GGUF", commitA[:12], "Q5.gguf")
 	if exists(final) {
 		t.Fatal("a model the engine cannot load was put in place")
 	}
-	if st, err := os.Stat(final + ".part"); err == nil && st.Size() >= int64(len(q4)) {
-		t.Fatalf("the whole file was fetched: %d of %d bytes", st.Size(), len(q4))
+	if st, err := os.Stat(final + ".part"); err == nil && st.Size() >= int64(len(q5)) {
+		t.Fatalf("the whole file was fetched: %d of %d bytes", st.Size(), len(q5))
 	}
-	if e.state("qwen4-q4") != StateError {
-		t.Fatalf("state %q", e.state("qwen4-q4"))
+	if e.state("qwen5-q4") != StateError {
+		t.Fatalf("state %q", e.state("qwen5-q4"))
 	}
-	if o := e.download(args("qwen35-q4", "unsloth/Qwen4-GGUF", commitA, "Q35.gguf")); o.Err != nil {
-		t.Fatal(o.Err)
-	}
-	if _, lerr := e.m.Resolve("qwen35-q4"); lerr != nil {
-		t.Fatal(lerr)
+	for id, file := range map[string]string{"qwen35-q4": "Q35.gguf", "qwen4-q4": "Q4.gguf"} {
+		if o := e.download(args(id, "unsloth/Qwen5-GGUF", commitA, file)); o.Err != nil {
+			t.Fatalf("%s: %v", file, o.Err)
+		}
+		if _, lerr := e.m.Resolve(id); lerr != nil {
+			t.Fatalf("%s: %v", file, lerr)
+		}
 	}
 }
 

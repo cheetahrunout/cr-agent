@@ -18,7 +18,7 @@ import (
 type Spec struct {
 	Version  string
 	Seq      int64
-	Tag      string            // llama.cpp tag, default b12125
+	Tag      string            // llama.cpp tag, default b13056
 	Agent    []byte            // versions/<version>/cragent.exe
 	Launcher []byte            // versions/<version>/launcher.exe
 	Engine   map[string][]byte // engine/<tag>/<name>
@@ -58,7 +58,7 @@ func EngineZip(tag string) string { return "engine-cuda13-" + tag + "-windows-am
 // MakeDist writes a release folder for a spec: the two zips, manifest.json and its signature by key.
 func MakeDist(dir string, s Spec, key *sign.Key) (*release.Manifest, error) {
 	if s.Tag == "" {
-		s.Tag = "b12125"
+		s.Tag = "b13056"
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err

@@ -36,6 +36,41 @@ Real answers from the real engine at temperature 0, three runs per start, altern
 
 Both start the same text. There is no measurable difference.
 
+## Measured again on b13056 (2026-12-08)
+
+The engine moved to llama.cpp b13056 (CUDA 13.5). Same PC, now Windows 11 Pro 10.0.26300 and driver 621.14. The
+AppContainer's boundary is the agent's, not the engine's: `TestSandboxBoundary` probes it with a child of its own, so those
+rows hold for any engine. The rows that need the real engine ran with `CRAGENT_ENGINE_DIR` set to b13056.
+
+| In the AppContainer, the engine | b12125 | b13056 |
+|---|---|---|
+| reads a private file, a DPAPI blob in a private folder, the profile's folders | blocked | blocked |
+| lists `D:\`, connects out, resolves a name, is reached on 127.0.0.1 | blocked | blocked |
+| writes to the engine folder | blocked | blocked |
+| serves on its Unix socket, owned by the engine's own process | yes | yes |
+| reads a model in a folder nobody granted | fails at load | fails at load (`failed to load model`), the folder unchanged |
+| reads a model on another drive once that folder is granted | answers | answers (`TestRealEngineModelOnAnotherDrive`) |
+| uses CUDA | yes | yes: `ProbeCUDA` finds the card, every load says `cuda_context: true`, the engine's process holds a CUDA context |
+| starts without its DLLs | quick engine error, no system error box | the same, at both levels |
+| sees another window or the screen | no | no (`TestSandboxCannotSeeTheDesktop`) |
+| reads the clipboard | no | not repeated: the test needs `CRAGENT_TEST_DESKTOP`, and it runs the agent's own child, not the engine |
+
+The agent's real-engine tests passed on b13056 in the AppContainer: `TestImportRealEngine` (both levels),
+`TestSentinelNotInAgentLog` (with `CRAGENT_REQUIRE_GPU`) and `TestSharedEngineReal`, which is flaky on both tags for a
+reason of its own (`docs/engine-update-notes.md`, section 7).
+
+Speed by the method above: temperature 0, three runs per start, alternating starts, with b12125 measured again the same day.
+Load is the time to `/health`.
+
+| Model | b13056, low integrity over TCP | b13056, AppContainer over the socket | b12125, the same day |
+|---|---|---|---|
+| Qwen3.6 Q4_K_XL (18 GB), load | 5.86 s (7.47 s the first, cold) | not measured: its folder grants the sandbox nothing, and was left so | 5.76 to 5.96 s, low integrity |
+| Qwen3.6 Q4_K_XL, 200 tokens | 73.3 to 75.9 t/s | not measured | 72.0 to 73.9 t/s, low integrity |
+| SmolLM2 (386 MB), load | 0.51 s | 0.51 s | 0.41 to 0.51 s |
+| SmolLM2, 256 tokens | 757 to 802 t/s | 769 to 802 t/s | 706 to 740 t/s low integrity, 680 to 754 t/s AppContainer |
+
+Again the two levels run at the same speed, and on the same day b13056 is a few per cent faster than b12125.
+
 ## How it works
 
 - **Profile:** `CreateAppContainerProfile`, named `cr-agent-engine-<hash of the agent's folder>`. It is per user and needs no administrator rights. It stays behind after an uninstall (under `%LOCALAPPDATA%\Packages`), empty and harmless.

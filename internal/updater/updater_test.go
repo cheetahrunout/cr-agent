@@ -96,7 +96,7 @@ func newWorld(t *testing.T) *world {
 	put("versions/0.1.0/launcher.exe", s.Launcher)
 	put("launcher.exe", s.Launcher)
 	for n, b := range engineFiles {
-		put("engine/b12125/"+n, b)
+		put("engine/b13056/"+n, b)
 	}
 	if err := layout.WritePointer(w.root, layout.Pointer{Version: "0.1.0"}); err != nil {
 		t.Fatal(err)
@@ -160,7 +160,7 @@ func TestUpdateThenCommit(t *testing.T) {
 		}
 	}
 	// The engine archive has the hash of the installed one: it was not fetched.
-	if w.srv.Count(reltest.EngineZip("b12125")) != 0 || w.srv.Count(reltest.AgentZip("0.1.1")) != 2 { // the redirect and the asset
+	if w.srv.Count(reltest.EngineZip("b13056")) != 0 || w.srv.Count(reltest.AgentZip("0.1.1")) != 2 { // the redirect and the asset
 		t.Fatalf("requests %v", w.srv.Requests())
 	}
 	// The launcher changed: the old one is kept as launcher.old (ruling B22).
@@ -435,7 +435,7 @@ func TestStartupChecks(t *testing.T) {
 	if err := u.Startup(); err != nil {
 		t.Fatal(err)
 	}
-	os.WriteFile(filepath.Join(layout.EngineDir(w.root, "b12125"), "llama-server.exe"), []byte("another program"), 0o755)
+	os.WriteFile(filepath.Join(layout.EngineDir(w.root, "b13056"), "llama-server.exe"), []byte("another program"), 0o755)
 	if err := u.VerifyEngine(); err == nil {
 		t.Fatal("a changed engine binary passed")
 	}

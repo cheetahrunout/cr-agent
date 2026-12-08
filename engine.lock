@@ -1,16 +1,16 @@
 {
-  "llama_tag": "b12125",
-  "commit": "7d516e25e",
-  "backend": "cuda-13.4",
-  "upstream": "https://github.com/ggml-org/llama.cpp/releases/download/b12125/",
+  "llama_tag": "b13056",
+  "commit": "d7e1e799b",
+  "backend": "cuda-13.5",
+  "upstream": "https://github.com/ggml-org/llama.cpp/releases/download/b13056/",
   "archives": [
     {
-      "name": "llama-b12125-bin-win-cuda-13.4-x64.zip",
-      "sha256": "74e69c940f1c4a16703498ff68b4cb7992c59105c7c3244cac24f4053db4f88a"
+      "name": "llama-b13056-bin-win-cuda-13.5-x64.zip",
+      "sha256": "f9d68ac70fadcd7e03b9e2aad43d40c1137050e204683af09d655c94f102da23"
     },
     {
-      "name": "cudart-llama-bin-win-cuda-13.4-x64.zip",
-      "sha256": "738f8c251ac22b70c3ae6f83a10cf222725df0395246a2cf58f32bdb85fbe668"
+      "name": "cudart-llama-bin-win-cuda-13.5-x64.zip",
+      "sha256": "c2bf4cc202bfbaaa7a0b75f5082457c3811326947bb216059b72839d844e9cba"
     }
   ],
   "stderr_allow": [

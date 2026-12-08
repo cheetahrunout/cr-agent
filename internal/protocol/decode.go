@@ -202,7 +202,7 @@ func badSegment(seg string) bool {
 	return false
 }
 
-// BuiltinTemplates are llama.cpp's built-in chat template names that fit the schema pattern (b12125).
+// BuiltinTemplates are llama.cpp's built-in chat template names that fit the schema pattern (b13056, the same as b12125).
 var BuiltinTemplates = map[string]bool{}
 
 func init() {

@@ -149,8 +149,10 @@ func RAMFor(h *gguf.Header, sizes map[string]int64, s protocol.Settings) (bytes 
 	return bytes + max(0, all-gpu), uncertain
 }
 
-// lazyTables are the tensors llama.cpp b12125 creates with TENSOR_READ_LAZY, by architecture:
-// src/models/qwen4exp.cpp's n-gram table (Qwen3.8-Flash-Next's "engram", 28.8 GB at IQ4_NL).
+// lazyTables are the tensors llama.cpp creates with TENSOR_READ_LAZY, by architecture, read at b12125:
+// src/models/qwen4exp.cpp's n-gram table (Qwen3.8-Flash-Next's "engram", 28.8 GB at IQ4_NL). b13056
+// still reads it lazily: its log says "lazy read enabled" for Qwen4-35B-A3B's 11 GB table and keeps it
+// as a CPU_Mapped buffer out of the process's working set (docs/engine-update-notes.md, section 7).
 var lazyTables = map[string]string{"qwen4exp": "per_layer_token_embd.weight"}
 
 // lazyMin is the size above which the engine's default lazy mode (LLAMA_LAZY_MODE_AUTO) reads such a
@@ -225,8 +227,9 @@ func kvCache(h *gguf.Header, s protocol.Settings, start int) (bytes int64, uncer
 // engineUbatch is llama.cpp's default n_ubatch, which the agent does not change.
 const engineUbatch = 512
 
-// noKVCache is every architecture whose memory does not grow with the context, from llama.cpp b12125:
-// llama_model::create_memory returns no memory for the first group, and llm_arch_is_recurrent names the second.
+// noKVCache is every architecture whose memory does not grow with the context, read at llama.cpp b12125:
+// llama_model::create_memory returns no memory for the first group, and llm_arch_is_recurrent names the
+// second (unchanged at b13056; create_memory was not read again).
 var noKVCache = map[string]bool{
 	"bert": true, "jina-bert-v2": true, "jina-bert-v3": true, "nomic-bert": true, "nomic-bert-moe": true, "neo-bert": true,
 	"eurobert": true, "wavtokenizer-dec": true, "modern-bert": true, "gemma-embedding": true, "gemma-embedding2": true,
@@ -236,6 +239,8 @@ var noKVCache = map[string]bool{
 
 // fullAttentionDefaults is the default full_attention_interval of the hybrid models that have one, from
 // llama.cpp b12125's src/models/: every Nth block has attention and a KV cache, the others linear attention.
+// Measured again on b13056 for qwen35, qwen35moe and qwen4exp. b13056's hybrids zaya1, kimi-k31 and raon1
+// are new and not here, so their cache is counted for every block: too high, never too low.
 var fullAttentionDefaults = map[string]int64{"qwen35": 4, "qwen35moe": 4, "qwen3next": 4, "qwen4exp": 4, "minimax-01": 8}
 
 // isRecurrent reports a block with linear attention, which holds no KV cache: the file's own list, else its
@@ -251,7 +256,8 @@ func isRecurrent(h *gguf.Header, i int) bool {
 	return every > 0 && (i+1)%int(every) != 0
 }
 
-// swaLayout is the default of load_swa_pattern(ml, every, denseFirst) in llama.cpp b12125's src/models/.
+// swaLayout is the default of load_swa_pattern(ml, every, denseFirst) in llama.cpp b12125's src/models/
+// (not read again at b13056).
 type swaLayout struct {
 	every      int
 	denseFirst bool

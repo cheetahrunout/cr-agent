@@ -35,7 +35,9 @@ RUN --mount=type=bind,from=engine,target=/dl go run ./tools/unpackengine -dl /dl
 # libgomp: every CPU backend of the engine and libllama-server-impl.so need it (docs/container-findings.md, section 2). It is
 # taken from this pinned Debian image (GCC 12, which has every GOMP and OMP version the engine asks for), so nothing is
 # fetched from a package archive.
-RUN mkdir -p /out/lib && cp /usr/lib/x86_64-linux-gnu/libgomp.so.1.0.0 /out/lib/
+# The CA certificates the agent checks the hub's, Hugging Face's and GitHub's TLS with: Debian's bundle from the same pinned
+# image (the Ubuntu base has none).
+RUN mkdir -p /out/lib /out/certs && cp /usr/lib/x86_64-linux-gnu/libgomp.so.1.0.0 /out/lib/  && cp /etc/ssl/certs/ca-certificates.crt /out/certs/
 
 # What the image packs, for the Defender scan before the image is built (scripts/build-image.ps1 exports this stage). Links
 # are followed, so a Windows folder can hold it: every link of the engine names a file of the same folder.
@@ -47,6 +49,7 @@ COPY --from=scan /scan/ /
 FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
 ARG ENGINE_TAG=b13056
 COPY --from=build /out/lib/libgomp.so.1.0.0 /usr/lib/x86_64-linux-gnu/
+COPY --from=build /out/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=build /out/bin/ /usr/local/bin/
 COPY --from=build /out/engine/ /opt/cr/engine/${ENGINE_TAG}/
 # One fixed non-root user for both services (65532, as the connector image had). The three folders the services write are

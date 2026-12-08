@@ -129,6 +129,13 @@ func (ap *app) platformRun() {
 		}
 	}()
 	ap.log.Info("local commands answer here: docker compose exec agent cragent status", "socket", local.Path(ap.st.Dir()))
+	if plat.rt == protocol.RuntimeContainer && ap.ownServer == "" {
+		ap.log.Info("the engine runs in the engine service's container, started by its runner over the socket volume",
+			"runner", filepath.Join(supervisor.SocketDir, runner.RunnerSocketName))
+	}
+	if !ap.st.Paired() && os.Getenv("CR_PAIR_CODE") == "" {
+		ap.log.Info("not paired: run docker compose exec agent cragent pair <code>, with a code from the hub's Add a machine")
+	}
 }
 
 // imageLines is what `cragent status` says of the image.
@@ -155,7 +162,7 @@ func (ap *app) imageLines() []string {
 	if !s.Checked.IsZero() {
 		line := "Image record last checked: " + s.Checked.UTC().Format(time.RFC3339)
 		if s.LastError != "" {
-			line += " (" + s.LastError + ")"
+			line += " (" + strings.ReplaceAll(s.LastError, "\n", "; ") + ")"
 		}
 		out = append(out, line)
 	}

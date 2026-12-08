@@ -137,7 +137,9 @@ func (s *Server) serve(c net.Conn) {
 		io.Copy(io.Discard, c)
 		cancel()
 	}()
-	s.Log.Info("local command", "cmd", r.Cmd, "args", len(r.Args)) // never the input
+	if !(r.Cmd == "status" && len(r.Args) == 1 && r.Args[0] == "--health") { // the health check runs every 30 s
+		s.Log.Info("local command", "cmd", r.Cmd, "args", len(r.Args)) // never the input
+	}
 	code := s.Handle(ctx, r, func(line string) { writeAnswer(c, answer{Out: &line}) })
 	writeAnswer(c, answer{Exit: &code})
 }

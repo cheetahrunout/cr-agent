@@ -129,13 +129,19 @@ func containerScenario(ctx context.Context, c *websocket.Conn, a scriptArgs, hol
 	log.Printf("update -> cmd.err %v: %v", f["code"], f["message"])
 
 	id = h.cmd("unload", `{}`)
-	if _, ok = h.until("unload", time.Minute, nil, doneOf(id)); !ok {
+	unloaded := false
+	if _, ok = h.until("unload", time.Minute, func(f frame) {
+		if f["t"] == "status" && f["engine"] == "unloaded" {
+			unloaded = true
+		}
+	}, doneOf(id)); !ok {
 		return 1
 	}
-	f, ok = h.until("unloaded status", 30*time.Second, nil, func(f frame) bool { return f["t"] == "status" && f["engine"] == "unloaded" })
-	if !ok {
-		log.Printf("FAIL: no unloaded status")
-		return 1
+	if !unloaded {
+		if _, ok = h.until("unloaded status", 30*time.Second, nil, func(f frame) bool { return f["t"] == "status" && f["engine"] == "unloaded" }); !ok {
+			log.Printf("FAIL: no unloaded status")
+			return 1
+		}
 	}
 	log.Printf("unloaded")
 	c.Close(websocket.StatusNormalClosure, "")

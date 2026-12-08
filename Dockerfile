@@ -37,9 +37,12 @@ RUN --mount=type=bind,from=engine,target=/dl go run ./tools/unpackengine -dl /dl
 # fetched from a package archive.
 RUN mkdir -p /out/lib && cp /usr/lib/x86_64-linux-gnu/libgomp.so.1.0.0 /out/lib/
 
-# What the image packs, for the Defender scan before the image is built (scripts/build-image.ps1 exports this stage).
+# What the image packs, for the Defender scan before the image is built (scripts/build-image.ps1 exports this stage). Links
+# are followed, so a Windows folder can hold it: every link of the engine names a file of the same folder.
+FROM build AS scan
+RUN cp -rL /out /scan
 FROM scratch AS pack
-COPY --from=build /out/ /
+COPY --from=scan /scan/ /
 
 FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
 ARG ENGINE_TAG=b13056

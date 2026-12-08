@@ -12,8 +12,10 @@ the hub's machine card and privacy page say: this PC runs its own server; its ow
 
 ## With Docker, beside your server
 
-The agent runs as a second, small container next to your `llama-server`. It needs no GPU, no model folder and no
-privileges: only its state volume and the network to reach your server and the hub.
+The agent runs as a second container next to your `llama-server`. It needs no GPU, no model folder and no privileges: only
+its state volume and the network to reach your server and the hub. `compose.connector.yaml` in the repository is the
+example below, ready to edit. The image is the one of the full container host (`docs/docker.md`): it also holds the engine,
+which a connector never starts, so it is larger than the connector alone would need (about 1.7 GB).
 
 ```yaml
 services:
@@ -29,10 +31,12 @@ services:
 
   cr-agent:                      # talks to the hub, holds the machine key, runs no model code
     image: ghcr.io/cheetahrunout/cr-agent@sha256:…   # the digest from the release notes
+    command: ["run", "--no-tray"]
     restart: unless-stopped
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
+    user: "65532"
     environment:
       CR_SERVER: "llama:8080"
       CR_SERVER_KEY_FILE: /run/secrets/llama_key
@@ -62,6 +66,10 @@ the log says why; get a new code and start it again with that one. If the contai
 presents the same key again rather than spending the code twice.
 
 `docker compose logs cr-agent` shows the agent's log; it is also in the volume under `logs/`.
+
+`docker compose exec cr-agent cragent status` says whether it is paired, whether your server answers, and what it offers
+the hub (each model's id, state, context per person and whether it takes images); `cragent pair <code>`, `unpair`, `pause`
+and `resume` work as for the full container (`docs/docker.md`, *Approvals and everything the tray does*).
 
 ### The variables
 
@@ -125,4 +133,6 @@ and the hub is offered them.
   chat body the same list of fields.
 - A connector serves only a hub new enough to know what it is (protocol 1.1). With an older hub it refuses every request
   and the log says the hub is too old.
-- There is no self-update inside the container: pull the new image when a release says so.
+- There is no self-update inside the container. The agent checks the signed image record daily, and `cragent status`
+  says when a newer image is published, with its digest: write it in your compose file (or `.env`), then run `docker compose
+  pull` and `docker compose up -d`.

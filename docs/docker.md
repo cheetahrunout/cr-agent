@@ -173,3 +173,51 @@ The record (`image.json`):
 
 signed in the minisign form of a release manifest, `image.json.minisig`, with the trusted comment
 `product=cr-agent-image version=<version> release_seq=<n>`.
+
+## What was proven on the owner's PC (2026-12-08)
+
+Windows 11, RTX 5090 (driver 621.14), Docker Desktop with engine 29.7.2 and the WSL 2 backend; the image built with
+`scripts/build-image.ps1` from the committed checkout, never pushed. Measured unless marked otherwise.
+
+**The build.** The two b13056 Linux archives matched `engine.lock`; the image build unpacked 55 files and 10 links; Defender
+scanned the 69 packed files (917 MB) and the two archives and flagged nothing; build with a warm cache about 80 s. The image
+is 1.73 GB. `llama-server --version` in it: `1.1.1-dev (build 13056, commit d7e1e799b)`, running with the libgomp of the
+pinned Debian build image.
+
+**The full host without a hub** (`compose.yaml`, the release image, no pairing code): the agent stayed up, healthy, and said
+`Not paired` in its log and in `cragent status`. `status` read the card through the engine service's runner: `NVIDIA driver:
+621.14`. The model (SmolLM2 360M Q8_0) copied into the models volume was listed by `cragent models scan` and added by `models
+add`; `approvals` said nothing waited and `approve`/`deny` answered exit 1; `pause` and `resume` worked; an unknown command is
+refused. The control socket is `srw-------` in a `drwx------` folder; `cragent status` run as root (no capabilities) or as
+another user was refused by the kernel (`permission denied`). The machine key and the other secrets are files of mode 0600 in
+the state volume. The image record check reached GitHub and found no record (404), so the status says the image is NOT
+verified: no image record has been published yet.
+
+**The full host driven by a stand-in hub** (the debug image, the same compose file, `fakehub` run inside the agent container,
+where a debug build accepts a hub on 127.0.0.1; paired with `cragent pair K7M2-9QWD-X3`):
+
+- hello: `proto 1.1`, `runtime container`, `image {digest, version 0.2.9, verified false}`, the RTX 5090 with 32,607 MiB and
+  driver 621.14 from the runner's `nvidia-smi --query-gpu`, 16 logical and 8 physical cores, 30,861 MB RAM (the VM's).
+- load: the runner started `llama-server` with the agent's 33 arguments; healthy on its own socket in the shared volume after
+  0.6 to 0.9 s, the load done in 1.0 to 1.35 s; the card's memory rose from 2,201 to 3,480 MiB (1,279 MiB, as the trial's
+  CUDA run).
+- a streamed chat: first payload after 46 to 56 ms, 116 payloads at about 780 to 855 a second;
+- a stream cancelled after its first tokens: `res.end cancelled` 1 ms after the cancel;
+- the hub's `update`: answered `update_by_host`;
+- unload: the runner reported the engine ended (code 137), the card back at 2,205 MiB.
+- The engine container: network mode `none` (only `lo`), no name resolution, read-only root, every capability set empty,
+  `NoNewPrivs 1`, user 65532, `/models` read-only (`touch` refused), no state volume (its `/data` is the image's empty folder,
+  no key anywhere), no published port; the agent container published no port either.
+- With a model loaded, `docker kill` of the agent container: the runner logged the engine's end 72 ms after the container
+  stopped, the card went back to 2,205 MiB, and the engine's socket was removed. The runner itself stays up for the next agent.
+
+**The connector** (`compose.connector.yaml`'s shape with the release image as the agent and this image's `llama-server` as
+the host's own server, on the GPU, `-c 8192 -np 2`, `--alias my-org/Small-Model:Q8_0`, with an API key file; a decoy HTTP
+server on the same network): `cragent status` said `Relaying to your own server at llama:8080 (it answers)`, one model,
+2 slots, build b13056-d7e1e799b, the model offered as `my-org-small-model-q8_0`, loaded, 4,096 context per person, no images.
+The decoy logged no request in a minute of the agent's polling, and logged the one request made to it by hand.
+
+**Not proven here, because the hub that speaks it is not deployed:** pairing by code against the real hub, the hub's pages for
+a container host (the Docker tab, the download page's compose file, the machine page), a verified image record (none is
+signed or published yet), the hub's handling of `hello.image`. Also not tried: plain Linux with the NVIDIA Container Toolkit
+(the first real Linux host is the check that matters most), sleep and wake, two cards, gated downloads with a token.

@@ -353,6 +353,19 @@ It reads a real llama-server b13056 correctly in single-model mode except for th
 and in router mode reads loaded models correctly with the context of one slot. Seven fixes or notes, in c above; the two
 that matter most are the path in the id (c.1) and `Load` failing on a router with `--models-max 1` (c.2).
 
+## Part 3. The built container (later the same day)
+
+The full container was then built and run on the same PC: one image for both services, the agent driving the engine
+container through its runner, approvals by command, the connector beside a llama-server of its own. What was proven, with
+the numbers, is in `docs/docker.md`, section *What was proven on the owner's PC*. Three findings of the build belong here:
+
+- **The Ubuntu base has no CA certificates**: without them the agent could not check any TLS certificate (the hub, Hugging
+  Face, GitHub). The image takes Debian's bundle from the pinned build image **[measured]**.
+- **libgomp from the pinned Debian build image is enough**: the engine needs `GOMP_1.0`, `GOMP_4.0`, `GOMP_4.5` and
+  `OMP_1.0`, all in Debian 12's libgomp (GCC 12), so nothing is fetched from a package archive **[measured]**.
+- The per-process query being empty (section 5), the agent does not ask it in a container; the card's memory rose by
+  1,279 MiB for SmolLM2 with every layer on the GPU, as in section 3 **[measured]**.
+
 ## What was left behind
 
 - In Docker: nothing of the trial. Its containers, the two volumes (`crtrial-sock`, `crtrial-models`), the image

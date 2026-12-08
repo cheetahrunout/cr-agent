@@ -68,7 +68,9 @@ func TestSplitSetFitCountsEveryPart(t *testing.T) {
 	downloadSplit(t, w, h)
 
 	h.send(`{"v":1,"t":"cmd","id":"c-01JCKZ3Q9X8YB7N6M5P4R3S2T4","op":"load","args":{"model_id":"big-ud-iq1_m","settings":{"ctx":4096,"gpu_layers":"all","threads":4,"kv_type":"f16","flash_attn":"on"}}}`)
-	p := h.until("hash progress", 5*time.Second, func(m map[string]any) bool { return m["t"] == "cmd.progress" || m["t"] == "cmd.err" || m["t"] == "cmd.done" })
+	p := h.until("hash progress", 5*time.Second, func(m map[string]any) bool {
+		return m["t"] == "cmd.progress" || m["t"] == "cmd.err" || m["t"] == "cmd.done"
+	})
 	if p["t"] != "cmd.progress" || p["id"] != "c-01JCKZ3Q9X8YB7N6M5P4R3S2T4" || p["state"] != "running" || p["bytes_total"] == nil {
 		t.Fatalf("first answer to the load %v", p)
 	}

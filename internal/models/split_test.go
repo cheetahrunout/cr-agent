@@ -118,11 +118,11 @@ func TestPartInTheWrongPlaceIsRefused(t *testing.T) {
 func TestSetNamesMustBeOneSetInOrder(t *testing.T) {
 	_, _, names := splitSet(t)
 	for name, files := range map[string][]string{
-		"out of order":     {names[0], names[2], names[1]},
-		"a part missing":   {names[0], names[1]},
-		"two loose files":  {"a.gguf", "b.gguf"},
-		"another folder":   {names[0], "Other/Big-UD-IQ1_M-00002-of-00003.gguf", names[2]},
-		"a second set":     {names[0], "UD-IQ1_M/Small-00002-of-00003.gguf", names[2]},
+		"out of order":      {names[0], names[2], names[1]},
+		"a part missing":    {names[0], names[1]},
+		"two loose files":   {"a.gguf", "b.gguf"},
+		"another folder":    {names[0], "Other/Big-UD-IQ1_M-00002-of-00003.gguf", names[2]},
+		"a second set":      {names[0], "UD-IQ1_M/Small-00002-of-00003.gguf", names[2]},
 		"count in the name": {"x-00001-of-00002.gguf", "x-00002-of-00002.gguf", "x-00003-of-00002.gguf"},
 	} {
 		if setNames(files) == nil {

@@ -116,13 +116,13 @@ type Scan struct {
 }
 
 var (
-	reSplit  = regexp.MustCompile(`^(.*)-(\d{5})-of-(\d{5})\.gguf$`)
-	reNotID  = regexp.MustCompile(`[^a-z0-9._-]+`)
-	reDots   = regexp.MustCompile(`\.{2,}`)
-	errName  = errors.New("its name has characters the hub cannot carry; rename it using only letters, digits and . _ -")
-	errLink  = errors.New("it is a link, not a file in this folder")
-	errGGUF  = errors.New("it is not a complete GGUF file (still being copied?)")
-	errParts = errors.New("it is one part of a multi-part set, and the other parts are not here")
+	reSplit   = regexp.MustCompile(`^(.*)-(\d{5})-of-(\d{5})\.gguf$`)
+	reNotID   = regexp.MustCompile(`[^a-z0-9._-]+`)
+	reDots    = regexp.MustCompile(`\.{2,}`)
+	errName   = errors.New("its name has characters the hub cannot carry; rename it using only letters, digits and . _ -")
+	errLink   = errors.New("it is a link, not a file in this folder")
+	errGGUF   = errors.New("it is not a complete GGUF file (still being copied?)")
+	errParts  = errors.New("it is one part of a multi-part set, and the other parts are not here")
 	errPartNo = errors.New("its contents say it is another part of the set than its name does")
 )
 

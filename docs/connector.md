@@ -90,8 +90,20 @@ being worked on) is not kept, logged or passed on. With slots off, one person us
 
 People at once: the smaller of 4 and your server's slots (`-np`). Each gets your server's own context per slot.
 
+Set `-np` yourself and leave `-kvu` (`--kv-unified`) off when `-np` is above 1. Without `-np`, llama.cpp picks the number of
+slots itself and gives them one shared cache, and with `-kvu` it does so too: then every slot says it has the whole cache,
+which the people using it share. A server with one model does not say whether its cache is shared, so the hub would offer
+each person more context than they get when several use it at once. In router mode the agent reads `-c`, `-np` and `-kvu`
+from the command line your router starts each model with and reports the cache divided by the slots.
+
 Your server's model names become ids the hub accepts: `ggml-org/MY-MODEL-GGUF:Q8_0` is shown as
-`ggml-org-my-model-gguf-q8_0`.
+`ggml-org-my-model-gguf-q8_0`. A server started with one model (`-m`) names it by the path you gave; the agent then reports
+only the file's name (`/models/Qwen4-35B-A3B-Q8_0.gguf` is shown as `qwen4-35b-a3b-q8_0`, and a split model without its
+`-00001-of-00003`), never the folders. `--alias` sets the name yourself, and wins.
+
+In router mode the context the hub is offered for a model that is not loaded comes from your router's `-c` and `-np` for that
+model. A router also lists the models in your Hugging Face cache beside `--models-dir`: they are your server's models too,
+and the hub is offered them.
 
 ## One model, or several (router mode)
 
@@ -99,8 +111,9 @@ Your server's model names become ids the hub accepts: `ggml-org/MY-MODEL-GGUF:Q8
   with it, and the hub sees the change within 10 seconds.
 - A server in llama.cpp's **router mode** (started without `-m`, with `--models-dir` or a presets file) lists several models.
   The hub may then ask it to switch to another model it listed, when someone sends a message to that model and nobody else
-  holds the machine, or when you choose Load in the hub. The agent unloads the other models first, so one is in at a time,
-  and sends the server only the model's name: your server uses its own flags. To every chat and model-list call the agent
+  holds the machine, or when you choose Load in the hub. The agent unloads the other models first and waits until they are out, so one is in at a
+  time and a server limited with `--models-max 1` has room (while it says its model limit is reached, the agent asks again
+  until the load deadline), and sends the server only the model's name: your server uses its own flags. To every chat and model-list call the agent
   adds `?autoload=false` itself, so your server never loads a model behind the hub's back.
 
 ## The rules that keep it safe

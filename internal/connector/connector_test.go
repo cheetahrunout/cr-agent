@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -471,5 +472,265 @@ func TestWatchLooksAgainAtOnceWhenKicked(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("a kick did not bring a look at the server")
+	}
+}
+
+// A single-model server names its model by the path given to -m (llama-server b13056): the hub is told the file's name,
+// without .gguf and the split suffix; the host's --alias wins. The server is still sent its own name.
+func TestSingleModelIDIsTheFileName(t *testing.T) {
+	for _, c := range []struct{ path, alias, id string }{
+		{`C:\Users\Host\Desktop\AI\models\smollm2-360m-q8_0.gguf`, "", "smollm2-360m-q8_0"},
+		{"/models/Qwen4-35B-A3B-UD-Q4_K_XL.gguf", "", "qwen4-35b-a3b-ud-q4_k_xl"},
+		{`D:\llm\Qwen4-235B-A22B-Q4_K_M-00001-of-00003.gguf`, "", "qwen4-235b-a22b-q4_k_m"},
+		{"/srv/models/big/GLM-5-Q2_K-00001-of-00012.GGUF", "", "glm-5-q2_k"},
+		{`C:\Users\Host\models\smollm2-360m-q8_0.gguf`, "my-org/Small-Model:Q8_0", "my-org-small-model-q8_0"},
+		{"/models/qwen.gguf", "Qwen4 for everyone", "qwen4-for-everyone"},
+	} {
+		f := newFakeLlama(t)
+		f.path, f.alias = c.path, c.alias
+		s, lb := server(t, f, "")
+		r := s.Poll(context.Background())
+		if len(r.Models) != 1 || r.Models[0].ModelID != c.id {
+			t.Errorf("%s (alias %q): %+v, want %q", c.path, c.alias, r.Models, c.id)
+			continue
+		}
+		want := c.alias
+		if want == "" {
+			want = c.path
+		}
+		if n, ok := s.Name(c.id); !ok || n != want {
+			t.Errorf("%s: the server is sent %q, want its own name %q", c.path, n, want)
+		}
+		for _, text := range []string{mustJSON(r), lb.String()} {
+			if strings.Contains(text, "Host") || strings.Contains(text, `\`) || strings.Contains(text, "/srv") || strings.Contains(text, "/models") {
+				t.Errorf("%s: a folder reached the report or the log: %s", c.path, text)
+			}
+		}
+	}
+}
+
+// testServer serves recorded answers of a real llama-server b13056 (container-trial/part2/raw, the owner's folders renamed).
+func testServer(t *testing.T, routes map[string]string) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		key := r.URL.Path
+		if m := r.URL.Query().Get("model"); m != "" {
+			key += "?model=" + m
+		}
+		file, ok := routes[key]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		b, err := os.ReadFile(filepath.Join("testdata", file))
+		if err != nil {
+			t.Error(err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Write(b)
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func TestRecordedServers(t *testing.T) {
+	log := slog.New(slog.NewJSONHandler(io.Discard, nil))
+	single := testServer(t, map[string]string{"/health": "single_props.json", "/v1/models": "single_v1_models.json", "/props": "single_props.json"})
+	s, err := New(Options{Addr: strings.TrimPrefix(single.URL, "http://"), Log: log})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := s.Poll(context.Background())
+	want := `{"reachable":true,"router":false,"slots":4,"build":"b13056-d7e1e799b","models":[{"model_id":"smollm2-360m-q8_0","state":"loaded","ctx":8192,"vision":false}]}`
+	if got := mustJSON(r); got != want {
+		t.Fatalf("single:\n%s\nwant\n%s", got, want)
+	}
+	router := testServer(t, map[string]string{"/health": "router_props.json", "/v1/models": "router_models.json", "/props": "router_props.json",
+		"/props?model=smollm2-360m-q8_0": "router_props_model.json"})
+	s, err = New(Options{Addr: strings.TrimPrefix(router.URL, "http://"), Log: log})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r = s.Poll(context.Background())
+	// -c 16384 -np 4: one person's share is 4,096 for the loaded model and for the ones not loaded, not their training length.
+	// The router also lists the Hugging Face cache: those are the server's models too.
+	want = `{"reachable":true,"router":true,"slots":4,"build":"b13056-d7e1e799b","models":[` +
+		`{"model_id":"second-small.q8_0","state":"unloaded","ctx":4096,"vision":false},` +
+		`{"model_id":"smollm2-360m-q8_0","state":"loaded","ctx":4096,"vision":false},` +
+		`{"model_id":"unsloth-qwen3.8-flash-next-gguf-iq4_xs","state":"unloaded","ctx":4096,"vision":true},` +
+		`{"model_id":"unsloth-qwen4-35b-a3b-gguf-q4_k_xl","state":"unloaded","ctx":4096,"vision":true}]}`
+	if got := mustJSON(r); got != want {
+		t.Fatalf("router:\n%s\nwant\n%s", got, want)
+	}
+}
+
+// llama.cpp answers an unload at once and stops the instance after; with --models-max 1 a load posted before the old model
+// is out gets 500 "model limit reached". The switch waits for the old model, and asks again while the limit is reached.
+func TestRouterLoadWaitsForTheOldModelAtTheLimit(t *testing.T) {
+	f := routerFake(t)
+	f.maxInstances, f.unloadReads = 1, 4
+	s, lb := server(t, f, "")
+	s.Poll(context.Background())
+	gemma := "ggml-org-gemma-3-27b-it-gguf-q4_k_m"
+	if err := s.Load(context.Background(), gemma, nil); err != nil {
+		t.Fatalf("load at the limit: %v\n%s", err, lb.String())
+	}
+	f.mu.Lock()
+	loads := len(f.loadsAsked)
+	f.mu.Unlock()
+	if loads != 1 {
+		t.Fatalf("%d loads posted: the load did not wait for the old model to go", loads)
+	}
+	// An instance the agent did not unload (the server's own, still stopping) keeps the limit reached for a while: asked again.
+	f.mu.Lock()
+	f.models[1].state, f.busy = "unloaded", 1
+	f.loadsAsked = nil
+	f.mu.Unlock()
+	go func() {
+		time.Sleep(60 * time.Millisecond)
+		f.mu.Lock()
+		f.busy = 0
+		f.mu.Unlock()
+	}()
+	if err := s.Load(context.Background(), gemma, nil); err != nil {
+		t.Fatalf("load after the limit cleared: %v", err)
+	}
+	f.mu.Lock()
+	loads = len(f.loadsAsked)
+	f.mu.Unlock()
+	if loads < 2 {
+		t.Fatalf("%d loads posted: the limit error was not asked again", loads)
+	}
+	// A limit that does not clear ends at the deadline.
+	f.mu.Lock()
+	f.models[0].state, f.models[1].state, f.busy = "unloaded", "unloaded", 1
+	f.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	if err := s.Load(ctx, gemma, nil); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("limit for good: %v", err)
+	}
+}
+
+func TestRouterUnloadReturnsWhenTheModelIsOut(t *testing.T) {
+	f := routerFake(t)
+	f.unloadReads = 5
+	s, _ := server(t, f, "")
+	s.Poll(context.Background())
+	if err := s.Unload(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	st := f.models[0].state
+	f.mu.Unlock()
+	if st != "unloaded" {
+		t.Fatalf("Unload returned while the model was %s", st)
+	}
+	// Never out: the deadline ends it.
+	f.mu.Lock()
+	f.models[0].state = "loaded"
+	f.unloadReads = 1000000
+	f.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	if err := s.Unload(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("an unload that never ends: %v", err)
+	}
+}
+
+// llama.cpp marks a model it was told to unload while loading as failed (exit code 99) until it loads again. When the agent
+// asked for that unload, it is not a failed load: unloaded. A failure the server came to by itself stays failed.
+func TestModelUnloadedWhileLoadingIsNotFailed(t *testing.T) {
+	f := routerFake(t)
+	f.models[1].state, f.models[1].never = "loading", true
+	f.models[0].state = "unloaded"
+	s, _ := server(t, f, "")
+	s.Poll(context.Background())
+	if err := s.Unload(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	failed := f.models[1].failed
+	f.mu.Unlock()
+	if !failed {
+		t.Fatal("the fake did not mark the model failed as llama.cpp does")
+	}
+	r := s.Poll(context.Background())
+	if r.Models[1].State != "unloaded" || r.Models[2].State != "failed" {
+		t.Fatalf("after the agent's unload during the load: %+v", r.Models)
+	}
+	// Loaded again, then failed by the server itself: failed.
+	f.mu.Lock()
+	f.models[1].never, f.models[1].failLoad, f.models[1].loadsAfter = false, true, 1
+	f.mu.Unlock()
+	if err := s.Load(context.Background(), "ggml-org-gemma-3-27b-it-gguf-q4_k_m", nil); !errors.Is(err, ErrLoadFailed) {
+		t.Fatalf("a failing load: %v", err)
+	}
+	if r := s.Poll(context.Background()); r.Models[1].State != "failed" {
+		t.Fatalf("the server's own failure: %+v", r.Models[1])
+	}
+}
+
+// After a restart with nothing loaded the slots come from the router's -np, which every model's command line holds; when
+// nothing says them, the count last read stays.
+func TestRouterSlotsWithNothingLoaded(t *testing.T) {
+	f := routerFake(t)
+	for _, m := range f.models {
+		m.state = "unloaded"
+		m.args = []string{"llama-server.exe", "--ctx-size", "65536", "--parallel", "3"}
+	}
+	s, _ := server(t, f, "")
+	if r := s.Poll(context.Background()); r.Slots != 3 {
+		t.Fatalf("slots %d from -np", r.Slots)
+	}
+	f.mu.Lock()
+	for _, m := range f.models {
+		m.args = nil
+	}
+	f.mu.Unlock()
+	if r := s.Poll(context.Background()); r.Slots != 3 {
+		t.Fatalf("slots %d: the last count was not kept", r.Slots)
+	}
+	// A single-model server that stops saying its slots keeps the last count too.
+	g := newFakeLlama(t)
+	sg, _ := server(t, g, "")
+	if r := sg.Poll(context.Background()); r.Slots != 4 {
+		t.Fatal(r.Slots)
+	}
+	g.mu.Lock()
+	g.slots = 0
+	g.mu.Unlock()
+	if r := sg.Poll(context.Background()); r.Slots != 4 {
+		t.Fatalf("slots %d after the server stopped saying them", r.Slots)
+	}
+}
+
+// The context of one person: for a model not loaded, the router's -c over -np (not the training length); for a loaded one
+// with a unified cache (-kvu, or no -np), the cache over the slots, not what each slot claims.
+func TestRouterContextPerPerson(t *testing.T) {
+	f := routerFake(t)
+	f.models = []*fakeModel{
+		{name: "split", state: "unloaded", ctxLen: 262144, args: []string{"x", "--ctx-size", "131072", "--parallel", "4"}},
+		{name: "short", state: "unloaded", ctxLen: 8192, args: []string{"x", "-c", "65536", "-np", "2"}},
+		{name: "unified", state: "loaded", ctxLen: 262144, slotCtx: 131072, slots: 4, args: []string{"x", "--ctx-size=131072", "-kvu", "--parallel", "4"}},
+		{name: "auto", state: "loaded", ctxLen: 262144, slotCtx: 65536, slots: 4, args: []string{"x", "--ctx-size", "65536"}},
+		{name: "whole", state: "unloaded", ctxLen: 32768, args: []string{"x", "--parallel", "2"}},
+		{name: "unsaid", state: "unloaded", ctxLen: 40960, args: []string{"x", "--ctx-size", "65536"}},
+	}
+	s, _ := server(t, f, "")
+	want := map[string]int{"split": 32768, "short": 8192, "unified": 32768, "auto": 16384, "whole": 16384, "unsaid": 40960}
+	for _, m := range s.Poll(context.Background()).Models {
+		if m.Ctx != want[m.ModelID] {
+			t.Errorf("%s: ctx %d, want %d", m.ModelID, m.Ctx, want[m.ModelID])
+		}
+	}
+	// A model that ran is offered with the share read then, once it is out and its command line says nothing more.
+	f.mu.Lock()
+	f.models[3].state = "unloaded"
+	f.mu.Unlock()
+	for _, m := range s.Poll(context.Background()).Models {
+		if m.ModelID == "auto" && m.Ctx != 16384 {
+			t.Fatalf("auto after it ran: %d", m.Ctx)
+		}
 	}
 }

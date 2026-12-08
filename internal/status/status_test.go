@@ -58,3 +58,14 @@ func TestPrecedence(t *testing.T) {
 		}
 	}
 }
+
+func TestDriverTooOldLine(t *testing.T) {
+	in := Input{Paired: true, Link: link.PhaseConnected, Mode: "normal", Engine: protocol.EngineError, DriverTooOld: true}
+	if text, icon := Line(in); text != "Connected · NVIDIA driver too old to load a model" || icon != IconGreyBang {
+		t.Fatalf("%q %v", text, icon)
+	}
+	in.DriverTooOld = false
+	if text, _ := Line(in); text != "Connected · sharing · last load failed" {
+		t.Fatalf("%q", text)
+	}
+}

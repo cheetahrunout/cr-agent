@@ -142,3 +142,70 @@ func TestParseRejects(t *testing.T) {
 		t.Error("an empty pre-tokenizer list was accepted")
 	}
 }
+
+func TestCompareDriver(t *testing.T) {
+	for _, c := range []struct {
+		a, b string
+		sign int
+		ok   bool
+	}{
+		{"581.42", "620.10", -1, true},
+		{"620.9", "620.10", -1, true},
+		{"620.10", "620.9", 1, true},
+		{"580", "580.00", 0, true},
+		{"621.14", "620", 1, true},
+		{" 566.36 ", "580", -1, true},
+		{"", "580", 0, false},
+		{"N/A", "580", 0, false},
+		{"580.x", "580", 0, false},
+		{"5.8.0.1.2.3", "580", 0, false},
+	} {
+		got, ok := CompareDriver(c.a, c.b)
+		if ok != c.ok || (got > 0) != (c.sign > 0) || (got < 0) != (c.sign < 0) {
+			t.Errorf("CompareDriver(%q, %q) = %d, %v; want sign %d, %v", c.a, c.b, got, ok, c.sign, c.ok)
+		}
+	}
+}
+
+// The pin's driver floor (docs/engine-update-notes.md section 3): 580 for every card, 620 asked of RTX 20 and GTX cards.
+func TestPinnedDriverFloor(t *testing.T) {
+	l := Pinned()
+	if l.MinDriver != "580" || l.MinDriverPTX != "620" {
+		t.Fatalf("floor %q, PTX %q", l.MinDriver, l.MinDriverPTX)
+	}
+	for _, c := range []struct {
+		version, card string
+		tooOld, hint  bool
+		need          string
+	}{
+		{"566.36", "NVIDIA GeForce RTX 4090", true, false, "580"},
+		{"579.99", "NVIDIA GeForce RTX 3060", true, false, "580"},
+		{"580.88", "NVIDIA GeForce RTX 3060", false, false, "580"},
+		{"581.42", "NVIDIA GeForce RTX 5090", false, false, "580"},
+		{"566.36", "NVIDIA GeForce RTX 2080 Ti", true, false, "620"},
+		{"581.42", "NVIDIA GeForce RTX 2080 Ti", false, true, "620"},
+		{"581.42", "NVIDIA GeForce GTX 1660 SUPER", false, true, "620"},
+		{"620.10", "NVIDIA GeForce RTX 2070", false, false, "620"},
+		{"", "NVIDIA GeForce RTX 2070", false, false, "620"},
+		{"garbage", "NVIDIA GeForce RTX 4090", false, false, "580"},
+		{"581.42", "Quadro RTX 5000", false, false, "580"},
+	} {
+		d := l.CheckDriver(c.version, c.card)
+		if d.TooOld != c.tooOld || d.Hint != c.hint || d.Need != c.need || d.Floor != "580" {
+			t.Errorf("%s on %s: %+v", c.version, c.card, d)
+		}
+	}
+}
+
+func TestDriverFieldsChecked(t *testing.T) {
+	base := `{"llama_tag":"b1000","upstream":"https://github.com/ggml-org/llama.cpp/releases/download/b1000/",` +
+		`"archives":[{"name":"a.zip","sha256":"` + strings.Repeat("0", 64) + `"}]`
+	for _, bad := range []string{`,"min_driver":"580a"}`, `,"min_driver":"580","min_driver_ptx":"r620"}`, `,"min_driver_ptx":"620"}`} {
+		if _, err := Parse([]byte(base+bad), "x b1000", "y b1000"); err == nil {
+			t.Errorf("accepted %s", bad)
+		}
+	}
+	if _, err := Parse([]byte(base+`}`), "x b1000", "y b1000"); err != nil {
+		t.Errorf("a lock without a floor: %v", err)
+	}
+}

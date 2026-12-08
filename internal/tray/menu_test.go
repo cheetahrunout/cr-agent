@@ -127,3 +127,32 @@ func TestIconsDiffer(t *testing.T) {
 		}
 	}
 }
+
+// A driver too old for the engine is said, with the version to install, and low integrity is not offered for it; the
+// softer hint leaves the offer where it was.
+func TestDriverItems(t *testing.T) {
+	base := State{Status: "Connected · NVIDIA driver too old to load a model", Paired: true, ModelsDir: `D:\Models`, Version: "0.2.9", SandboxBlocked: true}
+	s := base
+	s.DriverNeed = "580"
+	got := labels(Menu(s))
+	if !strings.Contains(got, "\nUpdate your NVIDIA driver to 580 or newer: this version of CR Agent needs it.\n") || strings.Contains(got, "low integrity") {
+		t.Fatalf("too old:\n%s", got)
+	}
+	for _, it := range Menu(s) {
+		if strings.HasPrefix(it.Label, "Update your NVIDIA driver") && (it.Action != ActDriver || it.Disabled) {
+			t.Fatalf("row %+v", it)
+		}
+	}
+	s = base
+	s.DriverHint = "620"
+	got = labels(Menu(s))
+	if !strings.Contains(got, "\nIf loads fail, update your NVIDIA driver to 620 or newer.\n") || !strings.Contains(got, "use low integrity…") {
+		t.Fatalf("hint:\n%s", got)
+	}
+	// The way back from low integrity stays offered.
+	s = base
+	s.DriverNeed, s.LowIntegrity = "580", true
+	if got := labels(Menu(s)); !strings.Contains(got, "Use its sandbox again…") {
+		t.Fatalf("low integrity:\n%s", got)
+	}
+}

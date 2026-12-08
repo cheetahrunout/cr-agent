@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -79,6 +80,11 @@ type Server struct {
 	last   protocol.ServerReport
 	polled bool
 	said   map[string]bool // what was logged once
+	// killed are the router's names the agent itself unloaded while they were loading. llama.cpp then marks them failed
+	// until they load again; that is the agent's doing, not a failed load, so they are reported unloaded.
+	killed map[string]bool
+	// perSlot is the context per person last read for a router's model while it ran, by the server's name.
+	perSlot map[string]int64
 }
 
 // New makes a Server for an address that ParseAddr accepted.
@@ -101,7 +107,7 @@ func New(o Options) (*Server, error) {
 	}
 	return &Server{addr: addr, key: o.Key, client: NewClient(addr), log: o.Log, every: o.Every, loadPoll: o.LoadPoll,
 		timeout: o.Timeout, kick: make(chan struct{}, 1), ids: newIDs(), said: map[string]bool{},
-		last: protocol.ServerReport{Slots: 1, Models: []protocol.ServerModel{}}}, nil
+		killed: map[string]bool{}, perSlot: map[string]int64{}, last: protocol.ServerReport{Slots: 1, Models: []protocol.ServerModel{}}}, nil
 }
 
 // NewClient is the only HTTP client that talks to the host's server. Its dialer ignores the address it is handed and always
@@ -308,6 +314,9 @@ type entry struct {
 	Status *struct {
 		Value  string `json:"value"`
 		Failed bool   `json:"failed"`
+		// Args is the command line the router starts this model with. It holds the host's paths: only the context, parallel
+		// and unified-cache flags are read from it (runFlags), and it is never kept, logged or sent.
+		Args []string `json:"args"`
 	} `json:"status"`
 	Architecture *struct {
 		InputModalities []string `json:"input_modalities"`
@@ -328,6 +337,7 @@ type props struct {
 		Vision bool `json:"vision"`
 	} `json:"modalities"`
 	ModelAlias string `json:"model_alias"`
+	ModelPath  string `json:"model_path"` // read only to tell an alias from the path; never kept or sent
 	BuildInfo  string `json:"build_info"`
 }
 
@@ -512,7 +522,11 @@ func (s *Server) readSingle(ctx context.Context, r *protocol.ServerReport, entri
 	} else if n, ok := s.slotCount(ctx); ok {
 		r.Slots = n
 	} else {
-		s.once("slots", "the host's server does not say how many slots it has; the hub lets one person use it at a time")
+		// Not readable now: the count last read stays (one person at a time when it was never read).
+		s.mu.Lock()
+		r.Slots = s.last.Slots
+		s.mu.Unlock()
+		s.once("slots", "the host's server does not say how many slots it has; the hub keeps the count last read, or lets one person use it at a time")
 	}
 	r.Slots = min(max(r.Slots, 1), maxSlots)
 	name := ""
@@ -539,7 +553,8 @@ func (s *Server) readSingle(ctx context.Context, r *protocol.ServerReport, entri
 		st = protocol.ServerLoading
 	}
 	s.mu.Lock()
-	s.ids.assign([]string{name})
+	// The id is made from the file's name, or the host's --alias; the table keeps the server's own name for the requests.
+	s.ids.assignAs([]string{name}, func(n string) string { return singleLabel(n, p.ModelPath) })
 	id := s.ids.id(name)
 	s.mu.Unlock()
 	r.Models = []protocol.ServerModel{{ModelID: id, State: st, Ctx: int(min(ctxPerSlot, maxCtx)), Vision: p.Modalities != nil && p.Modalities.Vision}}
@@ -564,22 +579,42 @@ func (s *Server) readRouter(ctx context.Context, r *protocol.ServerReport, entri
 	s.ids.assign(names)
 	prevSlots := s.last.Slots
 	s.mu.Unlock()
-	slots := 0
+	slots, argSlots := 0, 0
 	for _, e := range entries {
 		if e.ID == "" {
 			continue
 		}
 		st := state(e)
+		f := runFlagsOf(e)
+		if argSlots == 0 && f.parallel > 0 {
+			argSlots = f.parallel
+		}
+		s.mu.Lock()
+		switch {
+		case st == protocol.ServerLoaded || st == protocol.ServerLoading:
+			delete(s.killed, e.ID) // in again: a later failed flag is the server's own
+		case st == protocol.ServerFailed && s.killed[e.ID]:
+			st = protocol.ServerUnloaded // the agent unloaded it while it loaded: not a failed load
+		}
+		s.mu.Unlock()
 		var c int64
+		var train int64
+		if e.ContextLength != nil {
+			train = *e.ContextLength
+		}
 		vis := vision(e)
+		modelSlots := 0
 		if st == protocol.ServerLoaded {
 			// The model's own /props gives the context per slot and the slots; autoload=false so that asking never loads it.
 			if p, err := s.props(ctx, "/props?model="+url.QueryEscape(e.ID)+"&autoload=false"); err == nil {
 				if p.DefaultGenerationSettings != nil && p.DefaultGenerationSettings.NCtx != nil {
 					c = *p.DefaultGenerationSettings.NCtx
 				}
-				if p.TotalSlots != nil && slots == 0 {
-					slots = *p.TotalSlots
+				if p.TotalSlots != nil {
+					modelSlots = *p.TotalSlots
+					if slots == 0 {
+						slots = modelSlots
+					}
 				}
 				if p.Modalities != nil {
 					vis = vis || p.Modalities.Vision
@@ -594,12 +629,31 @@ func (s *Server) readRouter(ctx context.Context, r *protocol.ServerReport, entri
 		if c <= 0 && e.Meta != nil && e.Meta.NCtx != nil && st != protocol.ServerUnloaded && st != protocol.ServerFailed {
 			c = *e.Meta.NCtx
 		}
-		if c <= 0 && e.ContextLength != nil {
-			c = *e.ContextLength
+		if c > 0 {
+			// Running: what the server says per slot. With a unified cache (-kvu, or no -np at all) every slot says the whole
+			// cache, which the slots share, so the share of one person is the cache over the slots when both are known.
+			if share := f.share(train, max(f.parallel, modelSlots)); share > 0 && share < c {
+				c = share
+			}
+			s.mu.Lock()
+			s.perSlot[e.ID] = c
+			s.mu.Unlock()
+		} else {
+			// Not running. The list's context_length is the model's training length, neither one slot's nor the total: the
+			// router's own command line for the model gives the share of one person, else the share last read while it ran.
+			c = f.share(train, f.parallel)
+			if c <= 0 {
+				s.mu.Lock()
+				c = s.perSlot[e.ID]
+				s.mu.Unlock()
+			}
+			if c <= 0 && train > 0 {
+				c = train
+				s.once("train:"+e.ID, "the host's server does not say a model's context per person until it runs; its training length is offered until then",
+					"model_id", s.idOf(e.ID))
+			}
 		}
-		s.mu.Lock()
-		id := s.ids.id(e.ID)
-		s.mu.Unlock()
+		id := s.idOf(e.ID)
 		if c <= 0 {
 			s.once("ctx:"+e.ID, "the host's server does not say a model's context, so that model is not offered to the hub", "model_id", id)
 			continue
@@ -607,9 +661,88 @@ func (s *Server) readRouter(ctx context.Context, r *protocol.ServerReport, entri
 		r.Models = append(r.Models, protocol.ServerModel{ModelID: id, State: st, Ctx: int(min(c, maxCtx)), Vision: vis})
 	}
 	if slots == 0 {
-		slots = prevSlots // nothing loaded to ask: the slots stay as last read
+		slots = argSlots // nothing loaded to ask: the router's -np, which every model it starts gets
+	}
+	if slots == 0 {
+		slots = prevSlots // not said anywhere: the slots stay as last read
 	}
 	r.Slots = min(max(slots, 1), maxSlots)
+}
+
+func (s *Server) idOf(name string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.ids.id(name)
+}
+
+// runFlags is what the agent reads of the command line a router starts a model with: the whole context (-c, 0 when not
+// set, which is the model's training length), the slots (-np, 0 when not set: llama.cpp then picks the count itself and
+// unifies the cache), and whether the cache is unified (-kvu).
+type runFlags struct {
+	known    bool // the server gave the command line at all
+	ctx      int64
+	parallel int
+	unified  bool
+}
+
+func runFlagsOf(e entry) runFlags {
+	var f runFlags
+	if e.Status == nil || len(e.Status.Args) == 0 {
+		return f
+	}
+	f.known = true
+	a := e.Status.Args
+	for i := 0; i < len(a); i++ {
+		k, v, inline := strings.Cut(a[i], "=")
+		next := func() string {
+			if inline {
+				return v
+			}
+			if i+1 < len(a) {
+				i++
+				return a[i]
+			}
+			return ""
+		}
+		switch k {
+		case "-c", "--ctx-size":
+			if n, err := strconv.ParseInt(next(), 10, 64); err == nil && n >= 0 {
+				f.ctx = n
+			}
+		case "-np", "--parallel":
+			if n, err := strconv.Atoi(next()); err == nil && n > 0 {
+				f.parallel = n
+			}
+		case "-kvu", "--kv-unified":
+			f.unified = true
+		case "-no-kvu", "--no-kv-unified":
+			f.unified = false
+		}
+	}
+	if f.parallel == 0 {
+		f.unified = true // -np not set: llama.cpp picks the slots and shares one cache among them
+	}
+	return f
+}
+
+// share is the context one person gets: the whole context over the slots, at most the training length (llama.cpp caps a
+// slot there). 0 when the slots are not known.
+func (f runFlags) share(train int64, slots int) int64 {
+	if !f.known || slots <= 0 {
+		return 0
+	}
+	total := f.ctx
+	if total <= 0 {
+		total = train
+	}
+	if total <= 0 {
+		return 0
+	}
+	c := total / int64(slots)
+	if train > 0 && c > train {
+		c = train
+	}
+	return c
 }
 
 func cut(s string, n int) string {
@@ -622,9 +755,11 @@ func cut(s string, n int) string {
 	return s[:n]
 }
 
-// Load asks a router-mode server to switch to the model with this id: the other models it has loaded are unloaded first, so
-// that exactly one is in, then POST /models/load, then its list is read until the model is loaded. progress is called on each
-// look. A model the server marks failed ends it with ErrLoadFailed; ctx bounds the whole of it.
+// Load asks a router-mode server to switch to the model with this id: the other models it has loaded are unloaded first, and
+// their unload awaited, so that exactly one is in and a server limited to one model (--models-max 1) has room; then POST
+// /models/load, then its list is read until the model is loaded. A load the server refuses because its model limit is still
+// reached (the old model is not out yet) is asked again every LoadPoll. progress is called on each look. A model the server
+// marks failed ends it with ErrLoadFailed; ctx bounds the whole of it.
 func (s *Server) Load(ctx context.Context, id string, progress func()) error {
 	name, ok := s.Name(id)
 	if !ok {
@@ -642,11 +777,21 @@ func (s *Server) Load(ctx context.Context, id string, progress func()) error {
 	if i < 0 {
 		return ErrUnknownModel
 	}
+	var others []string
 	for _, e := range entries {
-		if e.ID != name && (state(e) == protocol.ServerLoaded || state(e) == protocol.ServerLoading) {
-			if err := s.post(ctx, "/models/unload", e.ID); err != nil {
+		if e.ID != name && running(e) {
+			if err := s.unload(ctx, e); err != nil {
 				return err
 			}
+			others = append(others, e.ID)
+		}
+	}
+	if len(others) > 0 {
+		if entries, err = s.awaitOut(ctx, others, progress); err != nil {
+			return err
+		}
+		if i = slices.IndexFunc(entries, func(e entry) bool { return e.ID == name }); i < 0 {
+			return ErrUnknownModel
 		}
 	}
 	switch state(entries[i]) {
@@ -654,7 +799,7 @@ func (s *Server) Load(ctx context.Context, id string, progress func()) error {
 		return nil
 	case protocol.ServerLoading:
 	default:
-		if err := s.post(ctx, "/models/load", name); err != nil {
+		if err := s.postLoad(ctx, name); err != nil {
 			return err
 		}
 	}
@@ -689,13 +834,15 @@ func (s *Server) Load(ctx context.Context, id string, progress func()) error {
 		case st == protocol.ServerLoading:
 			seen = true
 		case seen:
-			// It was loading and is now unloaded without being marked failed: it did not come up.
+			// It was loading and is now unloaded without being marked failed (unloaded by someone else): it did not come up.
+			// The report says unloaded, as the server does; only the command ends.
 			return ErrLoadFailed
 		}
 	}
 }
 
-// Unload asks a router-mode server to unload every model it has in. A single-model server is left as it is.
+// Unload asks a router-mode server to unload every model it has in, and returns once none of them reads loaded or loading,
+// or when ctx ends. A single-model server is left as it is.
 func (s *Server) Unload(ctx context.Context) error {
 	entries, router, _, err := s.list(ctx)
 	if err != nil {
@@ -705,29 +852,111 @@ func (s *Server) Unload(ctx context.Context) error {
 	if !router {
 		return nil
 	}
+	var asked []string
 	for _, e := range entries {
-		if st := state(e); st == protocol.ServerLoaded || st == protocol.ServerLoading {
-			if err := s.post(ctx, "/models/unload", e.ID); err != nil {
+		if running(e) {
+			if err := s.unload(ctx, e); err != nil {
 				return err
 			}
+			asked = append(asked, e.ID)
 		}
 	}
-	return nil
+	if len(asked) == 0 {
+		return nil
+	}
+	_, err = s.awaitOut(ctx, asked, nil)
+	return err
 }
 
-// post is one of the router's load and unload calls, {"model": name}; anything but a 2xx is an error.
-func (s *Server) post(ctx context.Context, path, name string) error {
-	code, _, err := s.call(ctx, http.MethodPost, path, map[string]string{"model": name}, 64<<10)
+// running is a router entry that holds, or is starting, a model instance.
+func running(e entry) bool {
+	st := state(e)
+	return st == protocol.ServerLoaded || st == protocol.ServerLoading
+}
+
+// unload asks the router to unload one model. A model it stops while it loads is remembered, so its failed flag is not
+// reported as a failed load. "Not running" (it went out meanwhile) is what was wanted.
+func (s *Server) unload(ctx context.Context, e entry) error {
+	if state(e) == protocol.ServerLoading {
+		s.mu.Lock()
+		s.killed[e.ID] = true
+		s.mu.Unlock()
+	}
+	code, msg, err := s.post(ctx, "/models/unload", e.ID)
+	switch {
+	case err != nil:
+		return err
+	case code >= 200 && code <= 299, code == http.StatusBadRequest && strings.Contains(msg, "not running"):
+		return nil
+	}
+	s.log.Warn("the host's server refused a model switch", "call", "/models/unload", "status", code)
+	return fmt.Errorf("/models/unload answered HTTP %d", code)
+}
+
+// postLoad asks the router to load a model. While its model limit is reached (an old instance still stopping, or one the
+// agent did not unload), it is asked again every LoadPoll until ctx ends. "Already running" means it is on its way.
+func (s *Server) postLoad(ctx context.Context, name string) error {
+	for {
+		code, msg, err := s.post(ctx, "/models/load", name)
+		switch {
+		case err != nil:
+			return err
+		case code >= 200 && code <= 299, code == http.StatusBadRequest && strings.Contains(msg, "already running"):
+			s.mu.Lock()
+			delete(s.killed, name) // asked in again: a failed flag from now on is the server's own
+			s.mu.Unlock()
+			return nil
+		case code >= 500 && strings.Contains(msg, "model limit reached"):
+			s.once("limit", "the host's server is at its model limit; the agent asks again until the load deadline")
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(s.loadPoll):
+			}
+			continue
+		case code == http.StatusNotFound:
+			return ErrUnknownModel
+		}
+		s.log.Warn("the host's server refused a model switch", "call", "/models/load", "status", code)
+		return ErrLoadFailed
+	}
+}
+
+// awaitOut reads the list every LoadPoll until none of names reads loaded or loading (llama.cpp answers an unload at once and
+// stops the instance after it), and returns that list. ctx bounds it.
+func (s *Server) awaitOut(ctx context.Context, names []string, progress func()) ([]entry, error) {
+	for {
+		entries, _, _, err := s.list(ctx)
+		if err == nil && !slices.ContainsFunc(entries, func(e entry) bool { return slices.Contains(names, e.ID) && running(e) }) {
+			return entries, nil
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(s.loadPoll):
+		}
+		if progress != nil {
+			progress()
+		}
+	}
+}
+
+// post is one of the router's load and unload calls, {"model": name}. It returns the status and the error message the
+// server gave, if any.
+func (s *Server) post(ctx context.Context, path, name string) (int, string, error) {
+	code, b, err := s.call(ctx, http.MethodPost, path, map[string]string{"model": name}, 64<<10)
 	if err != nil {
 		s.Kick()
-		return ErrUnreachable
+		return 0, "", ErrUnreachable
 	}
-	if code < 200 || code > 299 {
-		s.log.Warn("the host's server refused a model switch", "call", path, "status", code)
-		if path == "/models/load" {
-			return ErrLoadFailed
-		}
-		return fmt.Errorf("%s answered HTTP %d", path, code)
+	var e struct {
+		Error struct {
+			Message string `json:"message"`
+		} `json:"error"`
 	}
-	return nil
+	_ = json.Unmarshal(b, &e)
+	return code, e.Error.Message, nil
 }

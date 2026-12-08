@@ -6,12 +6,17 @@ Add a section here for every release, newest first: scripts\build-release.ps1 re
 
 - Qwen4 models now load. The engine is now llama.cpp b13056, so Qwen4 files that failed with an engine error before, including those already on your PC, load after this update without being downloaded again.
 - The new engine needs a recent NVIDIA driver: version 580 or newer for RTX 30, 40 and 50 cards, and the 620 series or newer for older cards such as the RTX 20 series. Update your driver before installing this version if it is older. With a driver that is too old, models do not load: the agent never runs them on the processor instead.
+- If a model does not load because your NVIDIA driver is too old, the tray now says so and names the driver version to install, instead of offering to run the engine at low integrity, which would not help. About shows your driver version and the lowest one this version needs.
 - A model that needs a newer engine than this agent has is now refused before its download, or at the latest a few MB into it, with a message that says so, instead of downloading tens of GB and then failing every load. A model like that which is already on your PC stays as it is, and loads after an agent update.
 - After a failed load the tray now says sharing · last load failed instead of engine error. Your PC is still shared, and another model can load.
 - Open log folder in the tray opens the folder with all of the agent's logs, so you can send them together. About shows where that folder is.
 - On a PC with more than one graphics card, the card you pick in the hub is now always the card the engine uses. Before, CUDA could count the cards in another order and use the other one.
 - Connector mode: if you already run llama.cpp's own llama-server, on any hardware and with your own settings, CR Agent can pass the hub's requests to it instead of managing models itself. On Windows, choose Use my own llama-server in the tray. On Linux, run the agent's container beside your server and set CR_SERVER to its address. The hub then shares your server like any machine, and your server decides what it logs.
 - A server in llama.cpp's router mode offers all of its models in the hub, and the hub can switch between them. Your server never loads a model on its own because of a request from the hub.
+- A server started with one model is shown in the hub by the model file's name, such as smollm2-360m-q8_0, not by the folders on your PC it is in. A name you set with --alias is used as it is.
+- A router-mode server limited to one model at a time (--models-max 1) now switches models: the agent waits until the old model is out before it asks for the new one. Unloading from the hub also waits until the model is out.
+- For a router-mode server, the hub is now offered the context each person gets with your settings (-c divided by -np) for models that are not loaded, instead of the model's full training length, and the number of people at once stays right after your server restarts with no model loaded. A model the hub unloads while it is still loading no longer shows as failed.
+- Set -np yourself and leave -kvu off when -np is above 1: with a shared cache every slot claims the whole context, and on a server with one model the agent cannot see that.
 - In a container, the agent pairs with the code in CR_PAIR_CODE once and keeps its key in its state volume. A refused code leaves it running and unpaired, and the log says why.
 
 ## 0.2.8

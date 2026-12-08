@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/cheetahrunout/cr-agent/internal/connector"
+	"github.com/cheetahrunout/cr-agent/internal/enginelock"
 	"github.com/cheetahrunout/cr-agent/internal/fit"
 	"github.com/cheetahrunout/cr-agent/internal/link"
 	"github.com/cheetahrunout/cr-agent/internal/models"
@@ -151,9 +152,11 @@ type Agent struct {
 	sleeping          bool
 	config            protocol.ConfigArgs
 	sandboxResult     string
-	testBeforeResolve func() // tests only
-	sandboxBlocked    bool   // the AppContainer does not work on this PC: the tray offers the opt-in
-	lowIntegrityOK    bool   // the host clicked the opt-in; remembered per PC by the caller
+	testBeforeResolve func()             // tests only
+	sandboxBlocked    bool               // the AppContainer does not work on this PC: the tray offers the opt-in
+	driverTooOld      bool               // the last load found no CUDA device on a driver below the pin's floor
+	driver            *enginelock.Driver // the PC's driver as the last hardware report gave it
+	lowIntegrityOK    bool               // the host clicked the opt-in; remembered per PC by the caller
 	hubVersion        string
 	update            *protocol.UpdateStatus // set while an update runs or after one failed
 	updating          bool
@@ -437,6 +440,17 @@ func (a *Agent) Hello() *protocol.Hello {
 	var hwr protocol.Hardware
 	if a.cfg.Hardware != nil {
 		hwr = a.cfg.Hardware(context.Background())
+		card := ""
+		for _, p := range hwr.Pools {
+			if p.Kind == "dedicated" {
+				card = p.Name
+				break
+			}
+		}
+		d := enginelock.Pinned().CheckDriver(hwr.Driver, card)
+		a.mu.Lock()
+		a.driver = &d
+		a.mu.Unlock()
 	}
 	if hwr.Pools == nil {
 		hwr.Pools = []protocol.Pool{}
@@ -903,6 +917,10 @@ func (a *Agent) cmdLoad(s *link.Session, id string, args *protocol.LoadArgs, pau
 		if errors.Is(err, errNoCUDAUnderLowIL) {
 			msg = EngineNoCUDALowIL + ": the engine got no GPU in its sandbox with these settings"
 		}
+		if errors.Is(err, errDriverTooOld) { // only the host can update the driver
+			_, need := a.DriverTooOld()
+			msg = EngineDriverTooOld + ": the NVIDIA driver on this PC is older than this engine needs; the host must update it to " + need + " or newer"
+		}
 		if errors.Is(err, errFolderRefused) { // the path and the reason stay on the PC
 			msg = EngineFolderRefused + ": the model folder on this PC cannot be used; only the host can choose another, on the PC"
 		}
@@ -1097,15 +1115,16 @@ func (a *Agent) loadHeld(ctx context.Context, modelID, path string, st protocol.
 	failure := EngineFailed
 	// The offer to leave the AppContainer. A load's settings come from the hub and a model can crash on
 	// purpose, so only the agent's own probe may raise it. Below the AppContainer nothing is left to offer.
+	// noDevice is the agent's own evidence that the engine sees no CUDA device: the probe's "no", or at low
+	// integrity (no probe) an engine with no CUDA context.
+	probed, noDevice := false, false
 	probeForOffer := func() {
 		if level != supervisor.LevelAppContainer || a.cfg.ProbeCUDA == nil {
 			return
 		}
 		found, perr := a.cfg.ProbeCUDA()
 		a.log.Info("CUDA probe in the AppContainer", "device_found", found, "probe_failed", perr != nil)
-		a.mu.Lock()
-		a.sandboxBlocked = perr == nil && !found
-		a.mu.Unlock()
+		probed, noDevice = true, perr == nil && !found
 	}
 	switch {
 	case errors.Is(err, supervisor.ErrEngineOutOfMemory):
@@ -1132,6 +1151,7 @@ func (a *Agent) loadHeld(ctx context.Context, modelID, path string, st protocol.
 			a.setSandboxResult("failed: the engine holds no CUDA context at " + level.String())
 			eng.Stop()
 			eng, err, failure = nil, errNoCUDAUnderLowIL, EngineNoCUDALowIL
+			noDevice = level != supervisor.LevelAppContainer
 			probeForOffer()
 		default:
 			a.setSandboxResult("ok: CUDA context present at " + level.String())
@@ -1139,6 +1159,24 @@ func (a *Agent) loadHeld(ctx context.Context, modelID, path string, st protocol.
 	default:
 		a.setSandboxResult("ok: engine healthy at " + level.String() + " (CUDA not checked)")
 	}
+	// No CUDA device and a driver below the pin's floor: the driver is the cause, and leaving the sandbox
+	// cannot help, so the host is told to update it and is not offered low integrity for this.
+	tooOld := false
+	if err != nil && noDevice {
+		if d := a.checkDriver(lctx); d.TooOld {
+			tooOld, failure = true, EngineDriverTooOld
+			err = fmt.Errorf("%w (%w)", errDriverTooOld, err)
+			a.log.Error("the NVIDIA driver is older than this engine needs", "driver", d.Version, "need", d.Need)
+		}
+	}
+	a.mu.Lock()
+	if probed {
+		a.sandboxBlocked = noDevice && !tooOld
+	}
+	if err != nil && noDevice {
+		a.driverTooOld = tooOld
+	}
+	a.mu.Unlock()
 	ms := time.Since(t0).Milliseconds()
 	a.mu.Lock()
 	if err == nil && (a.paused || a.sleeping) { // paused or put to sleep while the engine was starting
@@ -1158,6 +1196,7 @@ func (a *Agent) loadHeld(ctx context.Context, modelID, path string, st protocol.
 	a.engine, a.state = eng, protocol.EngineLoaded
 	a.lastActivity, a.lastOnline = time.Now(), time.Now() // both idle clocks start at the load
 	a.sandboxBlocked = false                              // the engine just worked at this level
+	a.driverTooOld = false
 	a.mu.Unlock()
 	// low_il is true at both levels: an AppContainer is low integrity too, and nothing lower is ever
 	// started. The schema has no field for which level, so the log and the tray say that.
@@ -1179,9 +1218,71 @@ func (a *Agent) loadHeld(ctx context.Context, modelID, path string, st protocol.
 const (
 	EngineFailed      = "engine_failed"
 	EngineNoCUDALowIL = "no_cuda_under_low_integrity"
+	// EngineDriverTooOld: the engine saw no CUDA device and the NVIDIA driver is below the pin's min_driver.
+	EngineDriverTooOld = "driver_too_old"
 )
 
-var errNoCUDAUnderLowIL = errors.New("the engine holds no CUDA context in its sandbox")
+var (
+	errNoCUDAUnderLowIL = errors.New("the engine holds no CUDA context in its sandbox")
+	errDriverTooOld     = errors.New("the NVIDIA driver is older than this engine needs")
+)
+
+// checkDriver reads the PC's NVIDIA driver and first card from the hardware report and says what the pin
+// needs of it. It is remembered for the tray and About.
+func (a *Agent) checkDriver(ctx context.Context) enginelock.Driver {
+	var version, card string
+	if a.cfg.Hardware != nil {
+		h := a.cfg.Hardware(ctx)
+		version = h.Driver
+		for _, p := range h.Pools {
+			if p.Kind == "dedicated" {
+				card = p.Name
+				break
+			}
+		}
+	}
+	d := enginelock.Pinned().CheckDriver(version, card)
+	a.mu.Lock()
+	a.driver = &d
+	a.mu.Unlock()
+	return d
+}
+
+// DriverTooOld reports that the last load failed for want of a CUDA device on a driver below the pin's
+// floor, and the version the host should install. The tray then says so, and offers no low integrity.
+func (a *Agent) DriverTooOld() (bool, string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.driverTooOld || a.driver == nil {
+		return false, ""
+	}
+	return true, a.driver.Need
+}
+
+// Driver is what the pin says of this PC's NVIDIA driver, for About: from the last hardware report, or read
+// now when there was none.
+func (a *Agent) Driver() enginelock.Driver {
+	a.mu.Lock()
+	d := a.driver
+	a.mu.Unlock()
+	if d != nil {
+		return *d
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	return a.checkDriver(ctx)
+}
+
+// DriverHint reports that the last load failed on a card the engine carries only PTX for, whose driver
+// meets the floor but not what such a card needs; the version to install. A hint only: the cause is not certain.
+func (a *Agent) DriverHint() (bool, string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.state != protocol.EngineError || a.driver == nil || !a.driver.Hint {
+		return false, ""
+	}
+	return true, a.driver.Need
+}
 
 // EngineFolderRefused is the engine error of a stored model folder the sandbox must not be given.
 const EngineFolderRefused = "model_folder_refused"
@@ -1348,7 +1449,7 @@ func (a *Agent) Snapshot(paired bool) status.Input {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	in := status.Input{Paired: paired, Link: phase, Mode: a.mode, Paused: a.paused, Engine: a.state,
-		ModelID: a.loadedID, Inflight: len(a.relay.Inflight())}
+		ModelID: a.loadedID, Inflight: len(a.relay.Inflight()), DriverTooOld: a.driverTooOld}
 	if c := a.cfg.Connector; c != nil {
 		in.Server, in.ServerAnswers, in.HubTooOld = c.Addr(), a.server.Reachable, a.hubTooOld
 		in.Engine, in.ModelID = a.connectorEngine()

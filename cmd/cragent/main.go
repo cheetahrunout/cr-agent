@@ -810,6 +810,11 @@ func (ap *app) trayState() tray.State {
 	if ap.mm != nil {
 		s.ModelsDir = ap.mm.Dir()
 		s.SandboxBlocked, s.LowIntegrity = ap.a.SandboxBlocked(), ap.a.Level() == supervisor.LevelLowIntegrity
+		if old, need := ap.a.DriverTooOld(); old {
+			s.DriverNeed = need
+		} else if hint, need := ap.a.DriverHint(); hint {
+			s.DriverHint = need
+		}
 	}
 	if ap.q != nil {
 		s.Pending = ap.q.Pending()
@@ -927,7 +932,7 @@ func (ap *app) onAction(a tray.Action, arg string) {
 		_ = ui.Open(path)
 	case tray.ActAbout:
 		c := ap.st.Config()
-		text := "CR Agent " + version + "\nllama.cpp " + llamaTag + "\n" + isolationText(ap.a.Level())
+		text := "CR Agent " + version + "\nllama.cpp " + llamaTag + "\n" + isolationText(ap.a.Level()) + "\n" + driverText(ap.a.Driver())
 		if ap.ownServer != "" {
 			text = "CR Agent " + version + "\n" + ownServerText(ap.ownServer, ap.a.ServerAnswers())
 		}
@@ -948,6 +953,11 @@ func (ap *app) onAction(a tray.Action, arg string) {
 		}
 		if err := ap.a.InstallUpdate(arg); err != nil {
 			ui.Error("The update did not install: " + err.Error() + ".")
+		}
+	case tray.ActDriver:
+		if ap.mm != nil {
+			ui.Info(driverText(ap.a.Driver()) + "\n\nGet the newest driver for your card from NVIDIA's website or the NVIDIA app, then load a model again. " +
+				"CR Agent never runs the engine on the processor instead, and its sandbox stays as it is.")
 		}
 	case tray.ActSandbox:
 		if ap.mm != nil {
@@ -1037,6 +1047,26 @@ func (ap *app) restartForMode() {
 		return
 	}
 	ui.Info("Quit CR Agent and start it again to switch.")
+}
+
+// driverText says, for About, the PC's NVIDIA driver and the lowest one this version's engine needs.
+func driverText(d enginelock.Driver) string {
+	have := d.Version
+	if have == "" {
+		have = "not found"
+	}
+	text := "NVIDIA driver: " + have + ". This version needs " + d.Floor + " or newer"
+	if d.Need != d.Floor {
+		text += " (" + d.Need + " or newer for " + d.Card + ")"
+	}
+	text += "."
+	switch {
+	case d.TooOld:
+		text += "\nUpdate your NVIDIA driver to " + d.Need + " or newer: this version of CR Agent needs it."
+	case d.Hint:
+		text += "\nIf loads fail, update your NVIDIA driver to " + d.Need + " or newer."
+	}
+	return text
 }
 
 // isolationText says the engine's true level, for the About window.

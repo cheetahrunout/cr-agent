@@ -2,6 +2,8 @@
   "llama_tag": "b13056",
   "commit": "d7e1e799b",
   "backend": "cuda-13.5",
+  "min_driver": "580",
+  "min_driver_ptx": "620",
   "upstream": "https://github.com/ggml-org/llama.cpp/releases/download/b13056/",
   "archives": [
     {

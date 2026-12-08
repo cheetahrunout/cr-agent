@@ -35,6 +35,8 @@ type Input struct {
 	Inflight    int
 	Downloading bool
 	DownloadPct float64
+	// DriverTooOld: the last load found no CUDA device on an NVIDIA driver below what the engine needs.
+	DriverTooOld bool
 	// Connector mode (ruling B88): the address of the host's own server, whether it answered the last look, and whether the
 	// hub is too old to be served by a connector.
 	Server        string
@@ -74,6 +76,8 @@ func Line(in Input) (string, Icon) {
 		text, icon = "Connected · loading a model", IconAmber
 	case in.Engine == protocol.EngineLoaded:
 		text = "Connected · sharing · model loaded"
+	case in.Engine == protocol.EngineError && in.DriverTooOld:
+		text, icon = "Connected · NVIDIA driver too old to load a model", IconGreyBang
 	case in.Engine == protocol.EngineError:
 		text = "Connected · sharing · last load failed"
 	}

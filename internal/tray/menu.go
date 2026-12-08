@@ -34,6 +34,7 @@ const (
 	ActOpenLogFolder // the logs folder, so the host can pick up every log file and send them
 	ActOwnServer     // the host wants the agent to relay to their own llama-server (ruling B88), or to change its address
 	ActManagedAgain  // the host wants the agent to manage models on this PC again
+	ActDriver        // the host wants to know which NVIDIA driver this version needs
 )
 
 // Pending is a download waiting for the host's Allow or Deny.
@@ -56,6 +57,10 @@ type State struct {
 	UpdateAvailable string
 	SandboxBlocked  bool // the AppContainer does not work here: offer the opt-in
 	LowIntegrity    bool // the host chose low integrity: say so, and offer the way back
+	// DriverNeed is the NVIDIA driver to install when the last load found no CUDA device on a driver below the engine's
+	// floor: the tray says so, and does not offer low integrity, which cannot help. DriverHint is the softer word for a card
+	// the engine carries only PTX for, after a failed load: the driver may be the cause.
+	DriverNeed, DriverHint string
 	// OwnServer is the address of the host's own llama-server in connector mode (ruling B88); "" when the agent manages models.
 	OwnServer string
 	// OwnServerChoice offers the switch between the two in the menu. Off where the mode was set outside the tray (CR_SERVER).
@@ -94,9 +99,15 @@ func Menu(s State) []Item {
 		items = append(items, Item{Label: "Install update " + s.UpdateAvailable + "…", Action: ActInstallUpdate, Arg: s.UpdateAvailable})
 	}
 	switch {
+	case s.DriverNeed != "":
+		items = append(items, Item{Label: "Update your NVIDIA driver to " + s.DriverNeed + " or newer: this version of CR Agent needs it.", Action: ActDriver})
+	case s.DriverHint != "":
+		items = append(items, Item{Label: "If loads fail, update your NVIDIA driver to " + s.DriverHint + " or newer.", Action: ActDriver})
+	}
+	switch {
 	case s.LowIntegrity:
 		items = append(items, Item{Label: "Low integrity: the engine can read your files. Use its sandbox again…", Action: ActSandbox})
-	case s.SandboxBlocked:
+	case s.SandboxBlocked && s.DriverNeed == "":
 		items = append(items, Item{Label: "The engine's sandbox does not work on this PC: use low integrity…", Action: ActSandbox})
 	}
 	items = append(items, Item{Separator: true})

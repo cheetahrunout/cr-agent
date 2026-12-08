@@ -25,6 +25,13 @@ type Lock struct {
 	Upstream    string    `json:"upstream"`
 	Archives    []Archive `json:"archives"`
 	StderrAllow []string  `json:"stderr_allow"`
+	// MinDriver is the lowest NVIDIA driver the pinned engine is known to need on any card (CUDA 13.x under minor version
+	// compatibility: 580, docs/engine-update-notes.md section 3). A host below it is told to update instead of being
+	// offered a weaker sandbox. MinDriverPTX is what a card the build carries only PTX for needs (RTX 20 and GTX cards here:
+	// CUDA 13.5's R620 branch); the agent cannot tell those cards apart safely from every name, so it is a hint, and the
+	// floor that refuses stays MinDriver.
+	MinDriver    string `json:"min_driver"`
+	MinDriverPTX string `json:"min_driver_ptx"`
 
 	allow []*regexp.Regexp
 	archs []string
@@ -56,6 +63,14 @@ func Parse(lock []byte, archs, pres string) (*Lock, error) {
 		if !strings.HasSuffix(a.Name, ".zip") || strings.ContainsAny(a.Name, `/\`) || !reSHA.MatchString(a.SHA256) {
 			return nil, fmt.Errorf("engine.lock: bad archive entry %q", a.Name)
 		}
+	}
+	for _, d := range []string{l.MinDriver, l.MinDriverPTX} {
+		if d != "" && driverParts(d) == nil {
+			return nil, fmt.Errorf("engine.lock: bad driver version %q", d)
+		}
+	}
+	if l.MinDriver == "" && l.MinDriverPTX != "" {
+		return nil, fmt.Errorf("engine.lock: min_driver_ptx without min_driver")
 	}
 	for _, p := range l.StderrAllow {
 		re, err := regexp.Compile(p)
@@ -148,6 +163,92 @@ func PreTokenizer(tokenizerModel, pre string) string {
 		return ""
 	}
 	return pre
+}
+
+// driverParts reads an NVIDIA driver version ("581.42", "620") as its numbers; nil for anything else.
+func driverParts(v string) []int {
+	v = strings.TrimSpace(v)
+	if v == "" || len(v) > 32 {
+		return nil
+	}
+	var out []int
+	for _, f := range strings.Split(v, ".") {
+		if f == "" || len(f) > 6 {
+			return nil
+		}
+		n := 0
+		for _, c := range f {
+			if c < '0' || c > '9' {
+				return nil
+			}
+			n = n*10 + int(c-'0')
+		}
+		out = append(out, n)
+	}
+	if len(out) > 5 {
+		return nil
+	}
+	return out
+}
+
+// CompareDriver compares two driver versions number by number, so 581.42 is older than 620.10 and 620.9 older than
+// 620.10: negative when a is older, positive when newer, 0 when the same. ok is false when either is not a version.
+func CompareDriver(a, b string) (c int, ok bool) {
+	x, y := driverParts(a), driverParts(b)
+	if x == nil || y == nil {
+		return 0, false
+	}
+	for i := 0; i < max(len(x), len(y)); i++ {
+		var p, q int
+		if i < len(x) {
+			p = x[i]
+		}
+		if i < len(y) {
+			q = y[i]
+		}
+		if p != q {
+			return p - q, true
+		}
+	}
+	return 0, true
+}
+
+// PTXCard reports whether an nvidia-smi card name is one the pinned build carries only PTX for, as far as the name tells
+// safely: a GeForce RTX 20 or a GTX card.
+func PTXCard(name string) bool {
+	n := strings.TrimSpace(name)
+	for _, p := range []string{"NVIDIA ", "GeForce "} {
+		n = strings.TrimPrefix(n, p)
+	}
+	return strings.HasPrefix(n, "RTX 20") || strings.HasPrefix(n, "GTX ")
+}
+
+// Driver is what the pin says of a PC's NVIDIA driver.
+type Driver struct {
+	Version string // as nvidia-smi gave it; "" when not known
+	Card    string // the first card's name
+	Floor   string // MinDriver
+	// Need is the version to tell the host to install: MinDriverPTX for a PTX card, else MinDriver.
+	Need string
+	// TooOld: the driver is below MinDriver. Unknown versions are never too old: nothing is said on a guess.
+	TooOld bool
+	// Hint: a PTX card whose driver meets MinDriver but not MinDriverPTX; loads may fail until it is updated.
+	Hint bool
+}
+
+// CheckDriver says what the pin needs of a driver version on a card.
+func (l *Lock) CheckDriver(version, card string) Driver {
+	d := Driver{Version: strings.TrimSpace(version), Card: strings.TrimSpace(card), Floor: l.MinDriver, Need: l.MinDriver}
+	ptx := l.MinDriverPTX != "" && PTXCard(card)
+	if ptx {
+		d.Need = l.MinDriverPTX
+	}
+	if c, ok := CompareDriver(d.Version, l.MinDriver); ok && c < 0 {
+		d.TooOld = true
+	} else if c, ok := CompareDriver(d.Version, l.MinDriverPTX); ok && c < 0 && ptx {
+		d.Hint = true
+	}
+	return d
 }
 
 var pinned = func() *Lock {

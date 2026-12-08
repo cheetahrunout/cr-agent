@@ -36,6 +36,41 @@ func PickFolder(current string) (string, bool) {
 	return dir, err == nil && dir != ""
 }
 
+// AskServerAddress asks for the address of the host's own llama-server (ruling B88). The agent checks the answer.
+func AskServerAddress(current string) (string, bool) {
+	s, err := zenity.Entry("The address of your own llama-server, as host:port.\nFor a server on this PC: 127.0.0.1:8080.",
+		zenity.Title(title+" · Use my own llama-server"), zenity.EntryText(current), zenity.OKLabel("Next"), zenity.Width(380))
+	return strings.TrimSpace(s), err == nil
+}
+
+// AskServerKeyFile asks whether the server needs an API key and, if so, for the file that holds it. ok is false when the
+// host cancelled; path is "" for a server without a key.
+func AskServerKeyFile() (path string, ok bool) {
+	err := zenity.Question("Does your server need an API key (llama-server --api-key)?\n\nIf it does, choose a file that holds only the key. "+
+		"CR Agent reads it at every start and sends it only to your server.",
+		zenity.Title(title+" · Use my own llama-server"), zenity.OKLabel("Choose key file"), zenity.ExtraButton("No key"), zenity.CancelLabel("Cancel"))
+	switch {
+	case errors.Is(err, zenity.ErrExtraButton):
+		return "", true
+	case err != nil:
+		return "", false
+	}
+	p, err := zenity.SelectFile(zenity.Title(title + " · Key file of your server"))
+	return p, err == nil && p != ""
+}
+
+// OwnServerText is what the host confirms before the agent stops managing models on this PC.
+func OwnServerText(addr string) string {
+	return "CR Agent will stop managing models on this PC and only pass requests to your own server at " + addr +
+		". Your server decides what it logs.\n\nThe hub shows the models your server offers. CR Agent restarts to switch."
+}
+
+// ManagedAgainText is what the host confirms before the agent manages models on this PC again.
+func ManagedAgainText(addr string) string {
+	return "CR Agent will stop passing requests to your own server at " + addr +
+		" and manage models on this PC again: it downloads and loads them in its own engine.\n\nCR Agent restarts to switch."
+}
+
 // Info shows a message.
 func Info(text string) { _ = zenity.Info(text, zenity.Title(title)) }
 

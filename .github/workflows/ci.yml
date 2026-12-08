@@ -108,12 +108,14 @@ jobs:
       - name: the signing tool has no way to take a passphrase except the console
         shell: bash
         run: go test -count=1 -run 'TestNoPassphraseFlag' ./cmd/signtool
-      - name: the architecture list matches the pinned llama.cpp tag
+      - name: the architecture and pre-tokenizer lists match the pinned llama.cpp tag
         shell: bash
         run: |
           cp supported_archs.txt "$RUNNER_TEMP/committed.txt"
+          cp supported_pre.txt "$RUNNER_TEMP/committed-pre.txt"
           go run ./tools/genarchs
           diff -u "$RUNNER_TEMP/committed.txt" supported_archs.txt
+          diff -u "$RUNNER_TEMP/committed-pre.txt" supported_pre.txt
 
   minisign:
     name: golden signature against the reference minisign

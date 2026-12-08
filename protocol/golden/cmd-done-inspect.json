@@ -1,0 +1,8 @@
+{ "v": 1, "t": "cmd.done", "id": "c-01JCKZ3Q9X8YB7N6M5P4R3S2T4",
+  "result": {
+    "arch": "qwen4exp",
+    "kv": { "block_count": 40, "context_length": 262144, "n_vocab": 200000, "file_type": 15 },
+    "tensors_bytes": { "token_embd": 800000000, "output": 800000000, "per_layer_repeating": 500000000, "total": 21600000000 },
+    "split_count": 1,
+    "pre_tokenizer": "qwen4"
+  } }

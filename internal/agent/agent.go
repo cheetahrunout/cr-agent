@@ -1,6 +1,9 @@
 // Package agent is the agent's core: it answers the link's frames, runs the engine supervisor on
 // load and unload, relays requests, hands downloads, inspects and deletes to the model manager, owns
 // pause and sleep, and builds hello and status from its own state.
+//
+// In connector mode (ruling B88, Config.Connector) there is no engine and no model folder: the agent relays to its host's own
+// llama-server, reports what that server offers, and on a router-mode server switches between the models it listed.
 package agent
 
 import (
@@ -16,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cheetahrunout/cr-agent/internal/connector"
 	"github.com/cheetahrunout/cr-agent/internal/fit"
 	"github.com/cheetahrunout/cr-agent/internal/link"
 	"github.com/cheetahrunout/cr-agent/internal/models"
@@ -44,8 +48,11 @@ type Config struct {
 	LlamaTag string
 	// SupportedArchs is the architecture list of the pinned engine, reported in hello.
 	SupportedArchs []string
-	EngineDir      string
-	MemLimit       uint64
+	// SupportedPre is the pinned engine's pre-tokenizer list, reported in hello (ruling B87). The
+	// models package checks a model against the same list before a download and before a load.
+	SupportedPre []string
+	EngineDir    string
+	MemLimit     uint64
 	// LogicalCores bounds threads; n_layer and n_ctx_train come from each model's own header.
 	LogicalCores int
 	Log          *slog.Logger
@@ -106,6 +113,14 @@ type Config struct {
 	// CheckHub validates a hub URL read from the store; default link.ValidateHubURL (the build's host
 	// allowlist). Tests that run a local hub replace it.
 	CheckHub func(string) (string, error)
+
+	// Connector, when set, is the host's own llama-server (ruling B88): connector mode. The host chose it on the PC (CR_SERVER
+	// or the tray); nothing from the hub reaches it. Start, the model folder, the hardware scan and the idle rules are not used.
+	Connector *connector.Server
+	// Runtime is hello's runtime in connector mode: native or container (ruling B86). Default native.
+	Runtime string
+	// LoadDeadline bounds a model switch on a router-mode server (ruling B28: 5 min, as a managed load).
+	LoadDeadline time.Duration
 }
 
 // Updater is the part of internal/updater the agent uses.
@@ -150,6 +165,13 @@ type Agent struct {
 	cmdJobs           map[string]string             // download command id → model id
 	inspects          map[string]context.CancelFunc // inspect command id → cancel
 
+	// Connector mode (ruling B88).
+	server      protocol.ServerReport // the last look at the host's server
+	serverSaid  string                // what hello or status last said of it, to send a status only on a change
+	connLoading string                // the model a switch on a router-mode server is bringing in
+	hubTooOld   bool                  // the hub's welcome said a proto before 1.1: no request is served
+	stopServer  context.CancelFunc
+
 	linkMu     sync.Mutex
 	linkCancel context.CancelFunc
 	linkDone   chan struct{}
@@ -163,7 +185,17 @@ func New(cfg Config) *Agent {
 	if cfg.Log == nil {
 		cfg.Log = slog.Default()
 	}
-	realEngine := cfg.Start == nil
+	if cfg.Connector != nil {
+		// The model folder and everything that needs it are not used: downloads, inspects and deletes answer unsupported.
+		cfg.Models, cfg.LocalModelPath, cfg.LocalModelID = nil, "", ""
+		if cfg.Runtime == "" {
+			cfg.Runtime = protocol.RuntimeNative
+		}
+	}
+	if cfg.LoadDeadline <= 0 {
+		cfg.LoadDeadline = 5 * time.Minute
+	}
+	realEngine := cfg.Start == nil && cfg.Connector == nil
 	if cfg.Start == nil {
 		cfg.Start = func(ctx context.Context, c supervisor.Config) (Engine, error) {
 			e, err := supervisor.Start(ctx, c)
@@ -198,6 +230,16 @@ func New(cfg Config) *Agent {
 	a := &Agent{cfg: cfg, log: cfg.Log, state: protocol.EngineUnloaded, mode: "normal",
 		cmdJobs: map[string]string{}, inspects: map[string]context.CancelFunc{}}
 	a.relay = relay.New(a.target, cfg.Log)
+	if cfg.Connector != nil {
+		a.relay.Client, a.relay.Upstream = cfg.Connector.Client(), cfg.Connector
+		// The first look before anything is said to the hub, so hello already says what the server offers.
+		a.server = cfg.Connector.Poll(context.Background())
+		ctx, cancel := context.WithCancel(context.Background())
+		a.stopServer = cancel
+		go cfg.Connector.Watch(ctx, a.onServer)
+		a.log.Info("connector mode: relaying to the host's own server", "addr", cfg.Connector.Addr(), "answers", a.server.Reachable,
+			"router", a.server.Router, "models", len(a.server.Models))
+	}
 	if cfg.Store != nil {
 		c := cfg.Store.Config()
 		a.paused = c.LocalPause
@@ -256,7 +298,8 @@ func (a *Agent) tick(now time.Time) {
 	}
 	offline, idle := now.Sub(a.lastOnline), now.Sub(a.lastActivity)
 	a.mu.Unlock()
-	if loaded {
+	// A connector's model is its host's server's: neither a lost hub nor an idle time unloads it.
+	if loaded && a.cfg.Connector == nil {
 		switch {
 		case offline > a.cfg.OfflineUnload:
 			a.log.Warn("unloading the model: the hub has been unreachable too long", "offline_s", int(offline.Seconds()))
@@ -286,6 +329,10 @@ func (a *Agent) updateAwake() {
 	a.mu.Lock()
 	keep := a.config.KeepAwake != nil && *a.config.KeepAwake
 	want := !a.sleeping && (inflight > 0 || a.loading || downloading || (keep && a.state == protocol.EngineLoaded))
+	if a.cfg.Connector != nil {
+		// A connector's server is always there, so "while a model is loaded" would be for ever: only a request or a switch holds it.
+		want = !a.sleeping && (inflight > 0 || a.loading)
+	}
 	a.mu.Unlock()
 	a.cfg.KeepAwake(want)
 }
@@ -345,7 +392,18 @@ func wakeCheck(ctx context.Context, base, key, alias string) error {
 // Relay exposes the relay (tests).
 func (a *Agent) Relay() *relay.Relay { return a.relay }
 
-func (a *Agent) target() (string, string, string, bool) {
+func (a *Agent) target(modelID string) (string, string, string, bool) {
+	if c := a.cfg.Connector; c != nil {
+		// The configured server, its key, and its own name for the id: the hub names only ids this agent reported.
+		name := ""
+		if modelID != "" {
+			var ok bool
+			if name, ok = c.Name(modelID); !ok {
+				return "", "", "", false
+			}
+		}
+		return c.Base(), c.Key(), name, true
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.engine == nil || a.state != protocol.EngineLoaded {
@@ -373,6 +431,9 @@ func (a *Agent) localModels() ([]protocol.LocalModel, []protocol.Job) {
 
 // Hello is the full state snapshot (§10.1).
 func (a *Agent) Hello() *protocol.Hello {
+	if a.cfg.Connector != nil {
+		return a.connectorHello()
+	}
 	var hwr protocol.Hardware
 	if a.cfg.Hardware != nil {
 		hwr = a.cfg.Hardware(context.Background())
@@ -390,6 +451,7 @@ func (a *Agent) Hello() *protocol.Hello {
 		Backend:              "cuda",
 		Capabilities:         a.capabilities(),
 		SupportedArchs:       append([]string{}, a.cfg.SupportedArchs...),
+		SupportedPre:         append([]string(nil), a.cfg.SupportedPre...),
 		LlamaTag:             a.cfg.LlamaTag,
 		Hardware:             hwr,
 		Engine:               a.state,
@@ -418,6 +480,15 @@ func (a *Agent) OnWelcome(s *link.Session, w *protocol.Welcome) {
 	a.sess = s
 	a.mode = w.Mode
 	a.hubVersion = w.HubVersion
+	if a.cfg.Connector != nil {
+		// An older hub would take this connector for a managed machine: nothing is served until the hub speaks 1.1 (ruling B88).
+		old := !protocol.ProtoAtLeast(w.Proto, 1, 1)
+		if old && !a.hubTooOld {
+			a.log.Error("the hub is too old for an agent beside its host's own server: it speaks protocol "+link.Clip(w.Proto)+
+				", connector mode needs 1.1; every request is refused until the hub is updated", "hub_version", link.Clip(w.HubVersion))
+		}
+		a.hubTooOld = old
+	}
 	pendingError := a.engineErr != ""
 	if a.cfg.RolledBack != nil && a.update == nil {
 		if v := a.cfg.RolledBack(); v != "" { // the launcher reverted an update: tell the hub once
@@ -428,6 +499,9 @@ func (a *Agent) OnWelcome(s *link.Session, w *protocol.Welcome) {
 	a.mu.Unlock()
 	if pendingError { // hello has no engine_error and no update state: a status frame carries them
 		a.sendStatus(false)
+	}
+	if a.cfg.Connector != nil {
+		a.connectorWelcomed()
 	}
 	a.cfg.OnChange()
 }
@@ -454,11 +528,13 @@ func (a *Agent) OnFrame(s *link.Session, f protocol.Frame) {
 	if a.sess == nil {
 		a.sess = s // a hub that skips welcome still gets answers on this socket
 	}
-	mode, paused := a.mode, a.paused
+	mode, paused, tooOld := a.mode, a.paused, a.hubTooOld
 	a.mu.Unlock()
 	switch f := f.(type) {
 	case *protocol.Req:
 		switch {
+		case tooOld:
+			a.relay.Refuse(s, f.ID, 503, "machine_offline", "this PC runs its own server, which needs a newer hub")
 		case mode == "update_required":
 			a.relay.Refuse(s, f.ID, 503, "machine_offline", "this PC needs an agent update")
 		case paused:
@@ -517,6 +593,10 @@ func (a *Agent) handleCmd(s *link.Session, c *protocol.Cmd) {
 	a.mu.Unlock()
 	if mode == "update_required" && c.Op != protocol.OpUpdate && c.Op != protocol.OpConfig {
 		a.cmdErr(s, c.ID, protocol.ErrUnsupported, "", "update required")
+		return
+	}
+	if a.cfg.Connector != nil && (c.Op == protocol.OpLoad || c.Op == protocol.OpUnload) {
+		a.connectorCmd(s, c, paused)
 		return
 	}
 	switch args := c.Args.(type) {
@@ -1167,8 +1247,13 @@ func (a *Agent) stopEngine(e Engine) {
 	a.mu.Unlock()
 }
 
-// Unload stops the engine.
+// Unload stops the engine. A connector has none: its server's models are its host's, and a pause, a quit or an update leaves
+// them where they are. Only the hub's unload command on a router-mode server unloads one there (connectorCmd).
 func (a *Agent) Unload() {
+	if a.cfg.Connector != nil {
+		a.sendStatus(false)
+		return
+	}
 	a.mu.Lock()
 	e := a.engine
 	a.engine, a.settings, a.loadedID = nil, nil, ""
@@ -1232,6 +1317,10 @@ func (a *Agent) Paused() bool {
 func (a *Agent) ModelsChanged(withModels bool) { a.sendStatus(withModels) }
 
 func (a *Agent) sendStatus(withModels bool) {
+	if a.cfg.Connector != nil {
+		a.connectorStatus()
+		return
+	}
 	ms, jobs := a.localModels()
 	a.mu.Lock()
 	s := a.sess
@@ -1260,6 +1349,10 @@ func (a *Agent) Snapshot(paired bool) status.Input {
 	defer a.mu.Unlock()
 	in := status.Input{Paired: paired, Link: phase, Mode: a.mode, Paused: a.paused, Engine: a.state,
 		ModelID: a.loadedID, Inflight: len(a.relay.Inflight())}
+	if c := a.cfg.Connector; c != nil {
+		in.Server, in.ServerAnswers, in.HubTooOld = c.Addr(), a.server.Reachable, a.hubTooOld
+		in.Engine, in.ModelID = a.connectorEngine()
+	}
 	for _, j := range jobs {
 		if j.Kind == "download" && j.State == "running" && j.Pct != nil {
 			in.Downloading, in.DownloadPct = true, *j.Pct
@@ -1329,6 +1422,9 @@ func (a *Agent) Suspend() {
 	if a.state == protocol.EngineLoaded || a.state == protocol.EngineLoading {
 		st.ModelID = a.loadedID
 	}
+	if a.cfg.Connector != nil {
+		st, _ = a.connectorStatusFrame()
+	}
 	a.mu.Unlock()
 	a.log.Info("suspending")
 	a.relay.CancelAll()
@@ -1370,6 +1466,9 @@ func (a *Agent) Resume() {
 	if verify {
 		go a.verifyAfterWake(e)
 	}
+	if a.cfg.Connector != nil {
+		a.cfg.Connector.Kick() // the poll replaces the wake check: the server is looked at again at once
+	}
 	a.linkMu.Lock()
 	hub, key := a.linkHub, a.linkKey
 	a.linkMu.Unlock()
@@ -1406,6 +1505,9 @@ func (a *Agent) verifyAfterWake(e Engine) {
 // Shutdown stops the link and the engine.
 func (a *Agent) Shutdown() {
 	a.tickOnce.Do(func() { close(a.stopTick) })
+	if a.stopServer != nil {
+		a.stopServer()
+	}
 	a.Disconnect()
 	a.Unload()
 	if a.cfg.KeepAwake != nil {

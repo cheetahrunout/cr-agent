@@ -42,8 +42,19 @@ type Sender interface {
 	Context() context.Context
 }
 
-// Target returns the loaded engine's base URL, key and alias; ok is false when nothing is loaded.
-type Target func() (base, key, alias string, ok bool)
+// Target returns where a request for modelID goes: the base URL, the key, and the name the engine knows the model by; ok is
+// false when nothing can serve it. modelID is the chat body's model, "" for the other paths. The managed engine runs one
+// model and ignores it; a connector maps it to its server's own name (ruling B88).
+type Target func(modelID string) (base, key, alias string, ok bool)
+
+// Upstream is a host's own server in connector mode (ruling B88); nil for the agent's own engine.
+type Upstream interface {
+	// Query is what the agent itself appends to a path, such as ?autoload=false for a router-mode server. The hub never
+	// sends a query string.
+	Query(path string) string
+	// Trouble is told of a dial error or a 5xx, so the server is looked at again at once.
+	Trouble()
+}
 
 // Relay runs requests against the engine.
 type Relay struct {
@@ -51,6 +62,9 @@ type Relay struct {
 	Client     *http.Client
 	Log        *slog.Logger
 	FlushEvery time.Duration // res.data batching window, default 20 ms
+	// Upstream is set in connector mode. A 3xx from it is then answered as an error, never relayed: the client does not follow
+	// redirects there, and a redirect is not an answer.
+	Upstream Upstream
 
 	mu       sync.Mutex
 	inflight map[string]flight
@@ -154,7 +168,11 @@ func (r *Relay) Wait() { r.wg.Wait() }
 
 func (r *Relay) run(ctx context.Context, s Sender, req *protocol.Req) {
 	t0 := time.Now()
-	base, key, alias, ok := r.Target()
+	modelID := ""
+	if req.Path == protocol.PathChat {
+		modelID = modelOf(req.Body)
+	}
+	base, key, alias, ok := r.Target(modelID)
 	if !ok {
 		r.localError(s, req.ID, http.StatusServiceUnavailable, "model_loading", "no model is loaded")
 		return
@@ -170,12 +188,18 @@ func (r *Relay) run(ctx context.Context, s Sender, req *protocol.Req) {
 		}
 		method = http.MethodPost
 	}
-	hr, err := http.NewRequestWithContext(ctx, method, base+req.Path, bytes.NewReader(body))
+	path := req.Path
+	if r.Upstream != nil {
+		path += r.Upstream.Query(req.Path)
+	}
+	hr, err := http.NewRequestWithContext(ctx, method, base+path, bytes.NewReader(body))
 	if err != nil {
 		r.localError(s, req.ID, http.StatusInternalServerError, "internal_error", "bad local request")
 		return
 	}
-	hr.Header.Set("Authorization", "Bearer "+key)
+	if key != "" {
+		hr.Header.Set("Authorization", "Bearer "+key)
+	}
 	if body != nil {
 		hr.Header.Set("Content-Type", "application/json")
 	}
@@ -188,11 +212,22 @@ func (r *Relay) run(ctx context.Context, s Sender, req *protocol.Req) {
 			r.end(s, req.ID, protocol.ReasonCancelled, "")
 		} else {
 			r.localError(s, req.ID, http.StatusBadGateway, "engine_unreachable", "the local engine did not answer")
+			if r.Upstream != nil {
+				r.Upstream.Trouble()
+			}
 		}
 		r.Log.Info("req finished", "id", req.ID, "path", req.Path, "result", "no_response", "ms", time.Since(t0).Milliseconds())
 		return
 	}
 	defer resp.Body.Close()
+	if r.Upstream != nil && resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		r.localError(s, req.ID, http.StatusBadGateway, "engine_unreachable", "the server answered with a redirect, which is refused")
+		r.Log.Warn("req finished", "id", req.ID, "path", req.Path, "result", "redirect_refused", "status", resp.StatusCode)
+		return
+	}
+	if r.Upstream != nil && resp.StatusCode >= 500 {
+		r.Upstream.Trouble()
+	}
 	ctype := resp.Header.Get("Content-Type")
 	if s.Send(&protocol.ResHead{ID: req.ID, Status: resp.StatusCode, CType: ctype}) != nil {
 		return
@@ -352,6 +387,18 @@ func (r *Relay) localError(s Sender, id string, status int, code, msg string) {
 	}
 	r.end(s, id, protocol.ReasonError, code)
 	r.Log.Info("req refused locally", "id", id, "status", status, "code", code)
+}
+
+// modelOf is the chat body's model: the hub's id of the model the request is for. "" when the body has none or is not JSON;
+// rewriteBody then judges the body.
+func modelOf(raw protocol.RawObject) string {
+	var m struct {
+		Model string `json:"model"`
+	}
+	if len(raw) > MaxBody || json.Unmarshal(raw, &m) != nil || !protocol.ValidModelID(m.Model) {
+		return ""
+	}
+	return m.Model
 }
 
 // rewriteBody re-whitelists the chat body (ruling B7): unknown fields are a local 400, the body is

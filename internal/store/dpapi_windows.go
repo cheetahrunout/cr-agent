@@ -49,3 +49,6 @@ func (dpapi) Unprotect(name string, blob []byte) ([]byte, error) {
 	defer windows.LocalFree(windows.Handle(unsafe.Pointer(out.Data)))
 	return append([]byte(nil), unsafe.Slice(out.Data, out.Size)...), nil
 }
+
+// checkPrivate has nothing to check on Windows: DPAPI opens a blob only for the user who made it, on this PC.
+func checkPrivate(string) error { return nil }

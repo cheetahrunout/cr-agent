@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cheetahrunout/cr-agent/internal/gguf"
 	"github.com/cheetahrunout/cr-agent/internal/hf"
 	"github.com/cheetahrunout/cr-agent/internal/protocol"
 	"github.com/cheetahrunout/cr-agent/internal/store"
@@ -271,10 +272,19 @@ func (m *Manager) fetchAll(ctx context.Context, j *job, e *Entry) *Error {
 		// The file is in place and hashed; the GGUF pre-check is the last gate before "ready". It runs
 		// on each file as soon as it is in, so a set that cannot load ends here, not after every other
 		// part has been fetched too.
-		if _, _, err := checkSetFile(e.path(root, f.Path), i, len(e.Files)); err != nil {
+		h, _, err := checkSetFile(e.path(root, f.Path), i, len(e.Files))
+		if err != nil {
 			m.log.Warn("a downloaded file failed the GGUF check", "model_id", e.ModelID, "file", f.Path, "part", i+1, "of", len(e.Files), "err", err.Error())
 			removeFiles(root, e, m.log)
 			return errf(protocol.ErrUnsupported, "file %d of %d is not a GGUF file this agent can load (the reason is in the agent's log)", i+1, len(e.Files))
+		}
+		// The same check as while the file streamed in, for a file that was already in place. The file
+		// is sound and stays: after an agent update the same download finds it in place by its hash.
+		if i == 0 && e.Kind == "gguf" {
+			if perr := preTokenizerError(h); perr != nil {
+				m.log.Warn("download stopped: the engine does not know the model's pre-tokenizer", "model_id", e.ModelID, "why", perr.Message)
+				return perr
+			}
 		}
 	}
 	return nil
@@ -393,6 +403,34 @@ func (m *Manager) fetchFile(ctx context.Context, j *job, e *Entry, root string, 
 	if perr := m.spaceFor(root, f.Size-have); perr != nil {
 		return perr
 	}
+	// The first file's header is read as soon as it is on disk, and a model whose pre-tokenizer the
+	// pinned engine does not know stops there, a few MB in, not after tens of GB (ruling B87). It
+	// costs no request of its own: the bytes are the download's.
+	watch := e.Kind == "gguf" && len(e.Files) > 0 && f.Path == e.Files[0].Path
+	nextTry := int64(inspectFirstRead)
+	try := func() *Error {
+		if !watch || (have < nextTry && have < f.Size) {
+			return nil
+		}
+		hd, err := gguf.Parse(io.NewSectionReader(fh, 0, have), gguf.MaxHeaderBytes, time.Now().Add(inspectParseTime))
+		switch {
+		case errors.Is(err, gguf.ErrTruncated) && have < f.Size && have < gguf.MaxHeaderBytes:
+			nextTry = have * 2 // the header is longer: try again when more is in
+			return nil
+		case err != nil: // not readable here; the full check once the file is in reports it
+			watch = false
+			return nil
+		}
+		watch = false
+		if perr := preTokenizerError(hd); perr != nil {
+			m.log.Warn("download stopped: the engine does not know the model's pre-tokenizer", "model_id", e.ModelID, "why", perr.Message)
+			return perr
+		}
+		return nil
+	}
+	if perr := try(); perr != nil { // a resumed file may hold the header already
+		return perr
+	}
 
 	if have < f.Size {
 		m.mu.Lock()
@@ -454,6 +492,9 @@ func (m *Manager) fetchFile(ctx context.Context, j *job, e *Entry, root string, 
 				h.Write(buf[:n])
 				have += int64(n)
 				j.done.Store(base + have)
+				if perr := try(); perr != nil {
+					return perr
+				}
 				if sinceCheck += int64(n); sinceCheck >= 1<<30 { // re-check the reserve every GiB
 					sinceCheck = 0
 					if perr := m.spaceFor(root, f.Size-have); perr != nil {

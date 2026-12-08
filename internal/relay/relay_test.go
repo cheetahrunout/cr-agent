@@ -60,7 +60,7 @@ func TestEachRequestTakesANewConnection(t *testing.T) {
 	}
 	srv.Start()
 	defer srv.Close()
-	r := New(func() (string, string, string, bool) { return srv.URL, "", "", true }, nil)
+	r := New(func(string) (string, string, string, bool) { return srv.URL, "", "", true }, nil)
 	for i := 0; i < 3; i++ {
 		resp, err := r.Client.Get(srv.URL)
 		if err != nil {

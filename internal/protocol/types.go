@@ -1,10 +1,49 @@
-// Package protocol holds the Go types of the agent link protocol (protocol/schema.json, proto 1.0)
+// Package protocol holds the Go types of the agent link protocol (protocol/schema.json, proto 1.1)
 // and the decoder that implements ruling B2: cmd and req are strict, every other frame is tolerant,
 // and an unknown frame type is reported as ErrUnknownType so the caller can log and drop it.
 package protocol
 
-// Proto is the protocol version this agent speaks.
+// Proto is the protocol version a managed agent says in hello: it sends nothing of 1.1, so it says 1.0 as it always did.
 const Proto = "1.0"
+
+// ProtoConnector is the protocol a connector speaks (ruling B88): 1.1 adds mode, runtime and server to hello and status. A
+// connector serves only a hub whose welcome says 1.1 or later, because an older hub would take it for a managed machine.
+const ProtoConnector = "1.1"
+
+// Machine modes and runtimes of protocol 1.1 (rulings B86 and B88).
+const (
+	ModeManaged      = "managed"
+	ModeConnector    = "connector"
+	RuntimeNative    = "native"
+	RuntimeContainer = "container"
+)
+
+// Server model states of protocol 1.1.
+const (
+	ServerLoaded   = "loaded"
+	ServerLoading  = "loading"
+	ServerUnloaded = "unloaded"
+	ServerFailed   = "failed"
+)
+
+// ServerModel is one model a connector's server listed (protocol 1.1). ModelID is the agent's own id for the server's name;
+// the server's name itself never goes to the hub.
+type ServerModel struct {
+	ModelID string `json:"model_id"`
+	State   string `json:"state"` // loaded | loading | unloaded | failed
+	Ctx     int    `json:"ctx"`   // the context one slot of the server gives: what each person gets
+	Vision  bool   `json:"vision"`
+}
+
+// ServerReport is what a connector's agent read from its host's own llama-server (protocol 1.1). It never holds the server's
+// address or key.
+type ServerReport struct {
+	Reachable bool          `json:"reachable"`
+	Router    bool          `json:"router"` // llama.cpp's router mode: the server loads and unloads the models it lists when asked
+	Slots     int           `json:"slots"`
+	Build     string        `json:"build,omitempty"`
+	Models    []ServerModel `json:"models"`
+}
 
 // Frame type names.
 const (
@@ -133,6 +172,7 @@ type Hello struct {
 	Backend              string       `json:"backend"`
 	Capabilities         []string     `json:"capabilities"`
 	SupportedArchs       []string     `json:"supported_archs"`
+	SupportedPre         []string     `json:"supported_pre_tokenizers,omitempty"`
 	LlamaTag             string       `json:"llama_tag"`
 	Hardware             Hardware     `json:"hardware"`
 	Engine               string       `json:"engine"`
@@ -146,6 +186,10 @@ type Hello struct {
 	HFToken              string       `json:"hf_token,omitempty"`
 	LatestVerified       string       `json:"latest_verified_release,omitempty"`
 	DriverOK             *bool        `json:"driver_ok,omitempty"`
+	// Protocol 1.1 (ruling B88): a connector says so; a managed agent sends none of them.
+	Mode    string        `json:"mode,omitempty"`    // managed | connector
+	Runtime string        `json:"runtime,omitempty"` // native | container
+	Server  *ServerReport `json:"server,omitempty"`
 }
 
 // Limits are the hub's limits in welcome.
@@ -200,6 +244,10 @@ type Status struct {
 	Sleeping       *bool         `json:"sleeping,omitempty"`
 	GPUPressureMB  *int64        `json:"gpu_pressure_mb,omitempty"`
 	Update         *UpdateStatus `json:"update,omitempty"`
+	// Protocol 1.1 (ruling B88). The hub reads the mode from hello only; a status with server replaces its report.
+	Mode    string        `json:"mode,omitempty"`
+	Runtime string        `json:"runtime,omitempty"`
+	Server  *ServerReport `json:"server,omitempty"`
 }
 
 // Command ops (ruling B3, closed set).

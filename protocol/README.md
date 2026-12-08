@@ -10,7 +10,7 @@ The design and the reasons are in the hub repository's `PLAN.md` (§10 and rulin
 ## Versions
 
 - `proto` is `major.minor`, independent of the agent's semver. **Minor is additive only**: new optional fields, new frame types.
-  Major breaks. v1 starts at `1.0`.
+  Major breaks. v1 starts at `1.0`; `1.1` adds connector mode (below).
 - The agent sends its `proto` in `hello`; the hub answers `welcome` with the `proto` it will speak (the agent's minor or lower) and
   sends only the fields of that minor. The hub accepts any agent with the same major.
 - Below the hub's minimum agent version the agent is accepted in `mode: update_required`: heartbeats, `hw`, `status` and the
@@ -63,16 +63,43 @@ socket, 4003 machine revoked (stop reconnecting).
 - `hello` has no `engine_error`: when an engine error is pending at connect, the agent sends a `status` frame right after `welcome`.
 - `hf_token` travels only in `hello`: a token set or removed while connected reaches the hub at the next connection.
 - Capability `parallel` (agent 0.2.8, ruling B74): a `load` may set `settings.parallel` to 1..4, the people sharing the engine at once. The engine gets `-np parallel -no-kvu`: each slot has `ctx / parallel` of the cache, and a request larger than its slot is refused by the engine without touching the others. An agent without the capability refuses `parallel` other than 1, so the hub offers sharing only to an agent that lists it. A hub older than this capability drops a `hello` that lists it, so the hub goes first.
+- Pre-tokenizers (agent 0.2.9, ruling B87): `hello.supported_pre_tokenizers` lists the `tokenizer.ggml.pre` names the pinned engine loads, and the `inspect` result carries the file's `pre_tokenizer` when its tokenizer is one the engine reads that key for (absent otherwise). A model loads when the name is absent, `default`, or on the list. The agent itself refuses any other before a download (after Hugging Face's listing, before the host is asked and before a byte is written) and before a load, with `cmd.err` code `unsupported` and field `pre_tokenizer`; a model already on the PC is left as it is and loads after an agent update. Both fields are optional and the hub goes first: it must accept them before an agent that sends them is released.
+
+## Connector mode (proto 1.1, ruling B88)
+
+A connector is an agent beside its host's own llama.cpp `llama-server` (any hardware, the host's own flags). It supervises no
+engine, downloads nothing, and relays the hub's requests to that one server; the hub is only the router. The host chooses the
+mode on the PC (`CR_SERVER=host:port` in a console or container, or the tray on Windows); no frame can set, read or change the
+server's address, and its API key never leaves the agent except to that address.
+
+- `hello` and `status` gain optional `mode` (`managed` | `connector`), `runtime` (`native` | `container`) and `server`
+  (`reachable`, `router`, `slots` 1..64, `build`?, up to 64 `models` of `{model_id, state: loaded|loading|unloaded|failed, ctx, vision}`).
+  `ctx` is the context of one slot, what each person gets. A 1.0 agent sends none of them and is a managed machine.
+- A connector's `hello` says `proto: "1.1"`, `mode: "connector"`, `capabilities: ["config"]`, `models: []`, no
+  `settings_in_use`, empty hardware pools and zero RAM (the OS string stays). `engine` and `model_id` name the model the server
+  has loaded: `loaded` when exactly one is, `loading` while one loads, else `unloaded`; they agree with `server.models`.
+- The hub reads the mode from `hello` only; a `status` carrying `server` replaces the report. The agent polls its server every
+  10 s, and at once after a 5xx or a dial error, and sends a `status` whenever that finds a change.
+- `model_id` is the agent's own id for the server's name: lowercased, every character outside `[a-z0-9._-]` made `-`, a
+  leading `.`, `_` or `-` dropped, cut to 80, `-2`, `-3`… on a clash, stable for as long as the agent runs. The hub names only ids
+  the agent reported.
+- Commands a connector takes: `config` (only keep-awake is used; the hub sends an idle unload of 0), `pause` and `resume`, and on
+  a server in router mode `load {model_id, settings}` (the settings are ignored: the server runs its host's flags) and `unload {}`.
+  On a single-model server `load` of the loaded model is `done`, of any other `unsupported`, and `unload` is `done` with no
+  action. Downloads, inspects and deletes answer `unsupported`.
+- To a router-mode server the agent itself appends `?autoload=false` to every relayed chat and model-list call, so the server
+  never swaps a model behind the hub's claims. The hub never sends a query string.
+- A connector serves only a hub whose `welcome.proto` is 1.1 or later; with an older hub it refuses every `req` locally as offline.
 
 ## Frames
 
 | Dir | `t` | Payload |
 | --- | --- | --- |
-| A→G | `hello` | `agent_version, proto, platform, backend, capabilities[], supported_archs[], llama_tag, hardware, engine, models[], jobs[], inflight[], last_disconnect_reason, local_pause, latest_verified_release?` |
+| A→G | `hello` | `agent_version, proto, platform, backend, capabilities[], supported_archs[], supported_pre_tokenizers[]?, llama_tag, hardware, engine, models[], jobs[], inflight[], last_disconnect_reason, local_pause, latest_verified_release?, mode?, runtime?, server?` |
 | G→A | `welcome` | `proto, mode: normal\|update_required, ping_interval_s, limits{max_frame, max_body}, hub_version` |
 | G→A | `reject` | `code, message` (then close) |
 | A→G | `hw` | `pools[], cpu, ram, disk, os, driver` (also inside `hello.hardware`) |
-| A→G | `status` | `engine, model_id?, jobs[], local_pause, sleeping?, settings_in_use?` |
+| A→G | `status` | `engine, model_id?, jobs[], local_pause, sleeping?, settings_in_use?, server?` |
 | G→A | `cmd` | `id, op, args` — `op` ∈ `download, inspect, load, unload, pause, resume, cancel, delete, update, config` |
 | A→G | `cmd.ack` / `cmd.progress` / `cmd.done` / `cmd.err` | `id`, plus `pct, bytes` / `result` / `code, message, field?` |
 | G→A | `req` | `id, path ∈ {/v1/chat/completions, /v1/models, /health}, stream, body` or `body_parts` |

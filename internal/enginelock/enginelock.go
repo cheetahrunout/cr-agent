@@ -1,5 +1,5 @@
-// Package enginelock reads the engine pin compiled into the agent (engine.lock and
-// supported_archs.txt at the root of the repository).
+// Package enginelock reads the engine pin compiled into the agent (engine.lock, supported_archs.txt
+// and supported_pre.txt at the root of the repository).
 package enginelock
 
 import (
@@ -28,6 +28,7 @@ type Lock struct {
 
 	allow []*regexp.Regexp
 	archs []string
+	pres  []string
 }
 
 var (
@@ -35,8 +36,9 @@ var (
 	reSHA = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
-// Parse reads and checks a lock file and its architecture list.
-func Parse(lock []byte, archs string) (*Lock, error) {
+// Parse reads and checks a lock file, its architecture list and its pre-tokenizer list. Both lists
+// must have been generated for the lock's tag.
+func Parse(lock []byte, archs, pres string) (*Lock, error) {
 	var l Lock
 	if err := json.Unmarshal(lock, &l); err != nil {
 		return nil, fmt.Errorf("engine.lock: %w", err)
@@ -62,20 +64,33 @@ func Parse(lock []byte, archs string) (*Lock, error) {
 		}
 		l.allow = append(l.allow, re)
 	}
-	for _, line := range strings.Split(archs, "\n") {
+	var err error
+	if l.archs, err = list("supported_archs.txt", archs, l.Tag); err != nil {
+		return nil, err
+	}
+	if l.pres, err = list("supported_pre.txt", pres, l.Tag); err != nil {
+		return nil, err
+	}
+	return &l, nil
+}
+
+// list reads a generated list: one name a line, "#" comments, and the tag it was made for in the text.
+func list(name, text, tag string) ([]string, error) {
+	var out []string
+	for _, line := range strings.Split(text, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		l.archs = append(l.archs, line)
+		out = append(out, line)
 	}
-	if len(l.archs) == 0 {
-		return nil, fmt.Errorf("supported_archs.txt is empty: run tools/genarchs")
+	if len(out) == 0 {
+		return nil, fmt.Errorf("%s is empty: run tools/genarchs", name)
 	}
-	if !strings.Contains(archs, l.Tag) {
-		return nil, fmt.Errorf("supported_archs.txt was not generated for %s: run tools/genarchs", l.Tag)
+	if !strings.Contains(text, tag) {
+		return nil, fmt.Errorf("%s was not generated for %s: run tools/genarchs", name, tag)
 	}
-	return &l, nil
+	return out, nil
 }
 
 // Allowed reports whether a line of engine output may be written to the agent log. Everything else
@@ -102,8 +117,40 @@ func (l *Lock) Supports(arch string) bool {
 	return false
 }
 
+// PreTokenizers is the pre-tokenizer list of the pinned build (tokenizer.ggml.pre names).
+func (l *Lock) PreTokenizers() []string { return append([]string(nil), l.pres...) }
+
+// KnowsPre reports whether the pinned build accepts a pre-tokenizer name. No name, and "default",
+// are what a file without the key amounts to, and the engine loads those as it always did.
+func (l *Lock) KnowsPre(pre string) bool {
+	if pre == "" || pre == "default" {
+		return true
+	}
+	for _, p := range l.pres {
+		if p == pre {
+			return true
+		}
+	}
+	return false
+}
+
+// bpeTokenizers are the tokenizer.ggml.model values for which llama.cpp b12125 looks up
+// tokenizer.ggml.pre (llama_vocab::impl::load). The engine ignores the key for every other tokenizer
+// ("gemma4" sets its own name), so a stray name in such a file must not stop a model that loads.
+// Read that function again when the engine moves.
+var bpeTokenizers = map[string]bool{"gpt2": true, "hybriddna": true, "whitespace": true}
+
+// PreTokenizer is the pre-tokenizer name the engine will look up for a file with these two keys:
+// tokenizer.ggml.pre when the tokenizer reads it, else "".
+func PreTokenizer(tokenizerModel, pre string) string {
+	if !bpeTokenizers[tokenizerModel] {
+		return ""
+	}
+	return pre
+}
+
 var pinned = func() *Lock {
-	l, err := Parse(cragent.EngineLock, cragent.SupportedArchs)
+	l, err := Parse(cragent.EngineLock, cragent.SupportedArchs, cragent.SupportedPre)
 	if err != nil {
 		panic(err) // a build with a broken pin must not start
 	}

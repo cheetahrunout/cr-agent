@@ -1,6 +1,6 @@
 // Package tray is the agent's one tray icon (§3.5.6, §9.1): a status line, Pause/Resume hosting, the
 // pending download approvals, the three local inputs (pairing, Hugging Face token, model folder),
-// Open hub, Open log, About and Quit. It is written on the Win32 calls of golang.org/x/sys/windows:
+// Open hub, Open log, Open log folder, About and Quit. It is written on the Win32 calls of golang.org/x/sys/windows:
 // no CGO and no tray library, because the click on a notification must arrive in this process's own
 // window (ruling B14: no protocol handler and no COM activator, which a web page could forge).
 package tray
@@ -31,6 +31,9 @@ const (
 	ActNotification  // the notification was clicked
 	ActAddModels     // the host wants to add GGUF files from the model folder
 	ActChangelog     // the host wants to see what changed
+	ActOpenLogFolder // the logs folder, so the host can pick up every log file and send them
+	ActOwnServer     // the host wants the agent to relay to their own llama-server (ruling B88), or to change its address
+	ActManagedAgain  // the host wants the agent to manage models on this PC again
 )
 
 // Pending is a download waiting for the host's Allow or Deny.
@@ -53,6 +56,10 @@ type State struct {
 	UpdateAvailable string
 	SandboxBlocked  bool // the AppContainer does not work here: offer the opt-in
 	LowIntegrity    bool // the host chose low integrity: say so, and offer the way back
+	// OwnServer is the address of the host's own llama-server in connector mode (ruling B88); "" when the agent manages models.
+	OwnServer string
+	// OwnServerChoice offers the switch between the two in the menu. Off where the mode was set outside the tray (CR_SERVER).
+	OwnServerChoice bool
 }
 
 // Item is one menu row.
@@ -71,9 +78,13 @@ func Menu(s State) []Item {
 		{Label: s.Status, Disabled: true},
 		{Separator: true},
 	}
-	if s.Paused {
+	switch {
+	case s.Paused:
 		items = append(items, Item{Label: "Resume hosting", Action: ActPauseToggle})
-	} else {
+	case s.OwnServer != "":
+		// The host's own server keeps its model: a pause only stops the hub's requests.
+		items = append(items, Item{Label: "Pause hosting", Action: ActPauseToggle, Disabled: !s.Paired})
+	default:
 		items = append(items, Item{Label: "Pause hosting (frees your GPU)", Action: ActPauseToggle, Disabled: !s.Paired})
 	}
 	for _, p := range s.Pending {
@@ -101,13 +112,27 @@ func Menu(s State) []Item {
 	case "invalid":
 		token = "not accepted"
 	}
+	if s.OwnServer != "" {
+		// Connector mode: nothing is downloaded and there is no model folder; the server is the host's.
+		items = append(items, Item{Label: "Own llama-server…   " + s.OwnServer, Action: ActOwnServer, Disabled: !s.OwnServerChoice})
+		if s.OwnServerChoice {
+			items = append(items, Item{Label: "Let CR Agent manage models again…", Action: ActManagedAgain})
+		}
+	} else {
+		items = append(items,
+			Item{Label: "Hugging Face token…   " + token, Action: ActHFToken},
+			Item{Label: "Model folder…   " + s.ModelsDir, Action: ActModelFolder},
+			Item{Label: "Add model files…", Action: ActAddModels},
+		)
+		if s.OwnServerChoice {
+			items = append(items, Item{Label: "Use my own llama-server…", Action: ActOwnServer})
+		}
+	}
 	items = append(items,
-		Item{Label: "Hugging Face token…   " + token, Action: ActHFToken},
-		Item{Label: "Model folder…   " + s.ModelsDir, Action: ActModelFolder},
-		Item{Label: "Add model files…", Action: ActAddModels},
 		Item{Separator: true},
 		Item{Label: "Open hub", Action: ActOpenHub},
 		Item{Label: "Open log", Action: ActOpenLog},
+		Item{Label: "Open log folder", Action: ActOpenLogFolder},
 		Item{Label: "What's new", Action: ActChangelog},
 		Item{Label: fmt.Sprintf("About · %s", s.Version), Action: ActAbout},
 		Item{Label: "Quit (machine goes offline)", Action: ActQuit},

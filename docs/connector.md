@@ -1,0 +1,115 @@
+# Connector mode: your own llama-server behind the hub
+
+CR Agent usually manages models on the PC itself: it downloads them, checks that they fit, and runs them in its own
+sandboxed engine. In **connector mode** (ruling B88) it does none of that. You run llama.cpp's own `llama-server` yourself,
+on any hardware and with any flags (an Intel or AMD card, a 512k context, MTP, a vision projector), and the agent only
+passes the hub's requests to that one server. The hub stays the router: sign-in, keys, who may use the machine, taking
+turns, the queue and usage all work as on any machine. Downloads, the fit check, load settings and the engine choice do not
+apply, and the hub does not show them.
+
+Your server is yours, and so is what it logs. On a managed machine the agent starts the engine without prompt logging; here
+the hub's machine card and privacy page say: this PC runs its own server; its owner decides what it logs.
+
+## With Docker, beside your server
+
+The agent runs as a second, small container next to your `llama-server`. It needs no GPU, no model folder and no
+privileges: only its state volume and the network to reach your server and the hub.
+
+```yaml
+services:
+  llama:                         # your own server: your image, your flags, your hardware
+    image: ghcr.io/ggml-org/llama.cpp:server-intel
+    command: ["--host", "0.0.0.0", "--port", "8080",
+              "-m", "/models/Qwen4-35B-A3B-Q8_0.gguf", "-c", "524288", "-np", "1",
+              "--api-key-file", "/run/secrets/llama_key"]
+    devices: ["/dev/dri:/dev/dri"]
+    volumes: ["/srv/models:/models:ro"]
+    secrets: [llama_key]
+    restart: unless-stopped
+
+  cr-agent:                      # talks to the hub, holds the machine key, runs no model code
+    image: ghcr.io/cheetahrunout/cr-agent@sha256:…   # the digest from the release notes
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      CR_SERVER: "llama:8080"
+      CR_SERVER_KEY_FILE: /run/secrets/llama_key
+      CR_PAIR_CODE: "${CR_PAIR_CODE:-}"
+    secrets: [llama_key]
+    volumes: ["cr-agent-state:/data"]
+    depends_on: [llama]
+
+secrets:
+  llama_key:
+    file: ./llama_key.txt        # one line: the key your server takes; leave both secrets out for a server without one
+
+volumes:
+  cr-agent-state:
+```
+
+To link it to the hub: in the hub, choose *Add a machine*, type the machine's name, and copy the code. Then start it with
+the code once:
+
+```sh
+CR_PAIR_CODE=K7M2-9QWD-X3 docker compose up -d
+```
+
+The code lasts 10 minutes and is used once. The agent saves its machine key in the state volume; after that the variable is
+ignored (the log says so once), and you can leave it out. A code the hub refuses leaves the agent running and unpaired, and
+the log says why; get a new code and start it again with that one. If the container restarts in the middle of pairing, it
+presents the same key again rather than spending the code twice.
+
+`docker compose logs cr-agent` shows the agent's log; it is also in the volume under `logs/`.
+
+### The variables
+
+| Variable | What it does |
+| --- | --- |
+| `CR_SERVER` | `host:port` of your server, and nothing else: no `http://`, no path, no user name. Set, it makes the agent a connector. |
+| `CR_SERVER_KEY_FILE` | A file holding your server's API key (a Docker secret). The key goes only to `CR_SERVER`, as `Authorization: Bearer`, and is never logged or sent to the hub. |
+| `CR_PAIR_CODE` | The pairing code from the hub, used once. |
+| `CRAGENT_HOME` | The state folder; `/data` in the image. |
+| `CR_RUNTIME` | `container` in the image; the hub shows the machine as running in a container. |
+
+## On Windows
+
+Run your `llama-server` as you like, then choose **Use my own llama-server…** in CR Agent's tray menu. Type its address
+(`127.0.0.1:8080` for one on the same PC), choose its key file if it has one, and confirm. CR Agent restarts as a
+connector; the tray's status line and About say *own server at* the address and whether it answers.
+**Let CR Agent manage models again…** switches back. Your models folder and downloaded models stay where they are.
+
+## What the agent reads from your server
+
+Every 10 seconds, and at once after an error, the agent reads `/health`, `/v1/models` and `/props`, and reports to the hub
+which models your server offers, which one is loaded, the context each person gets (the context of one slot) and whether it
+takes images. It sends a status to the hub whenever that changes, including when your server stops answering. It reads
+`/slots` only when `/props` does not say how many slots there are, and then only counts them: what they hold (the prompts
+being worked on) is not kept, logged or passed on. With slots off, one person uses the machine at a time.
+
+People at once: the smaller of 4 and your server's slots (`-np`). Each gets your server's own context per slot.
+
+Your server's model names become ids the hub accepts: `ggml-org/MY-MODEL-GGUF:Q8_0` is shown as
+`ggml-org-my-model-gguf-q8_0`.
+
+## One model, or several (router mode)
+
+- A server started with one model (`-m`) serves that model. The hub cannot change it: to offer another, restart your server
+  with it, and the hub sees the change within 10 seconds.
+- A server in llama.cpp's **router mode** (started without `-m`, with `--models-dir` or a presets file) lists several models.
+  The hub may then ask it to switch to another model it listed, when someone sends a message to that model and nobody else
+  holds the machine, or when you choose Load in the hub. The agent unloads the other models first, so one is in at a time,
+  and sends the server only the model's name: your server uses its own flags. To every chat and model-list call the agent
+  adds `?autoload=false` itself, so your server never loads a model behind the hub's back.
+
+## The rules that keep it safe
+
+- The address is yours, set in the compose file or the tray. No message from the hub can set, read or change it. The
+  agent's connection to your server dials only that address, follows no redirect, uses no proxy, and speaks plain http.
+  Keep your server on a private network (the compose network above), not open to the internet.
+- The hub names only model ids the agent reported. Request paths stay the same closed list as on a managed machine, and the
+  chat body the same list of fields.
+- A connector serves only a hub new enough to know what it is (protocol 1.1). With an older hub it refuses every request
+  and the log says the hub is too old.
+- There is no self-update inside the container: pull the new image when a release says so.

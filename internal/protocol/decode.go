@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -128,6 +129,7 @@ var (
 	reSemver  = regexp.MustCompile(`^\d{1,3}\.\d{1,3}\.\d{1,3}$`)
 	reTmpl    = regexp.MustCompile(`^[a-z0-9_-]{1,40}$`)
 	reGPUSel  = regexp.MustCompile(`^(all|[0-7])$`)
+	reProto   = regexp.MustCompile(`^\d{1,3}\.\d{1,3}$`)
 )
 
 // ValidID checks a hub-minted id (r- or c- ULID).
@@ -135,6 +137,17 @@ func ValidID(s string) bool { return reULID.MatchString(s) }
 
 // ValidModelID checks a model id.
 func ValidModelID(s string) bool { return reModelID.MatchString(s) }
+
+// ProtoAtLeast reports whether a proto string such as a welcome's names major.minor or later. Anything unreadable is not.
+func ProtoAtLeast(proto string, major, minor int) bool {
+	if !reProto.MatchString(proto) {
+		return false
+	}
+	ma, mi, _ := strings.Cut(proto, ".")
+	a, _ := strconv.Atoi(ma)
+	b, _ := strconv.Atoi(mi)
+	return a > major || (a == major && b >= minor)
+}
 
 // ValidSemver checks a version as update{version} carries it (ruling B23).
 func ValidSemver(s string) bool { return reSemver.MatchString(s) }

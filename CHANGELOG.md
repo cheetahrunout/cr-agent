@@ -2,6 +2,16 @@
 
 Add a section here for every release, newest first: scripts\build-release.ps1 refuses a version without one. Its lines also go into the signed release's notes, so write them for the people who use the agent, keep them to plain text, and do not use double quotes.
 
+## 0.2.9
+
+- A model that needs a newer engine than this agent has, such as the first Qwen4 files, is now refused before its download, or at the latest a few MB into it, with a message that says so, instead of downloading tens of GB and then failing every load. A model like that which is already on your PC stays as it is, and loads after an agent update.
+- After a failed load the tray now says sharing · last load failed instead of engine error. Your PC is still shared, and another model can load.
+- Open log folder in the tray opens the folder with all of the agent's logs, so you can send them together. About shows where that folder is.
+- On a PC with more than one graphics card, the card you pick in the hub is now always the card the engine uses. Before, CUDA could count the cards in another order and use the other one.
+- Connector mode: if you already run llama.cpp's own llama-server, on any hardware and with your own settings, CR Agent can pass the hub's requests to it instead of managing models itself. On Windows, choose Use my own llama-server in the tray. On Linux, run the agent's container beside your server and set CR_SERVER to its address. The hub then shares your server like any machine, and your server decides what it logs.
+- A server in llama.cpp's router mode offers all of its models in the hub, and the hub can switch between them. Your server never loads a model on its own because of a request from the hub.
+- In a container, the agent pairs with the code in CR_PAIR_CODE once and keeps its key in its state volume. A refused code leaves it running and unpaired, and the log says why.
+
 ## 0.2.8
 
 - Up to 4 people can now use the loaded model on your PC at the same time, when the one using it agrees in the hub. Your graphics memory and the total context stay as you set them: the context is divided between the people sharing.

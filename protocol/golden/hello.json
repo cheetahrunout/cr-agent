@@ -3,6 +3,7 @@
   "agent_version": "0.1.0", "proto": "1.0", "platform": "windows-amd64", "backend": "cuda",
   "capabilities": ["chunked_bodies", "config", "inspect"],
   "supported_archs": ["llama", "qwen2", "qwen3", "qwen3moe", "gemma3", "gpt-oss"],
+  "supported_pre_tokenizers": ["default", "gpt-4o", "llama-bpe", "qwen2", "qwen35"],
   "llama_tag": "b7000",
   "hardware": {
     "pools": [

@@ -180,6 +180,24 @@ func MintKey() (keyID, secret, key string) {
 	return keyID, secret, "crm_" + keyID + "_" + secret
 }
 
+// Key is a machine key minted on this PC for one pairing. Never log it.
+type Key struct {
+	ID     string `json:"key_id"`
+	Secret string `json:"key_secret"`
+}
+
+// NewKey mints a Key (MintKey).
+func NewKey() Key {
+	id, secret, _ := MintKey()
+	return Key{ID: id, Secret: secret}
+}
+
+// String is the key as the link presents it, crm_<key_id>_<secret>.
+func (k Key) String() string { return "crm_" + k.ID + "_" + k.Secret }
+
+// Valid reports whether the key has the hub's shape.
+func (k Key) Valid() bool { return ValidKey(k.String()) }
+
 // Result is a finished pairing.
 type Result struct {
 	Hub       string // validated WebSocket URL
@@ -245,6 +263,14 @@ var errKeyIDTaken = errors.New("key id taken")
 // browser. While the answer is 202 the same request, presenting the same key, is repeated every 3 s
 // (the hub does not rate-limit such polls) until the hub says paired, burned or invalid, for at most 10 min.
 func (c *Client) Pair(ctx context.Context, hub, code, priorMachineID string, waiting func()) (*Result, error) {
+	return c.PairKey(ctx, hub, code, priorMachineID, NewKey(), func() (Key, error) { return NewKey(), nil }, waiting)
+}
+
+// PairKey is Pair with the first key given by the caller, who saved it before calling (ruling B86: pairing by CR_PAIR_CODE).
+// After a restart the caller presents the same key again: the hub answers a repeat of the request that paired with the same
+// result, and a poll of a pending choice as a poll, so the code is not spent twice. renew is asked for a new key, which the
+// caller saves before it is sent, when the hub says the key's id is taken.
+func (c *Client) PairKey(ctx context.Context, hub, code, priorMachineID string, key Key, renew func() (Key, error), waiting func()) (*Result, error) {
 	c.defaults()
 	endpoint, err := link.PairEndpoint(hub)
 	if err != nil {
@@ -252,8 +278,15 @@ func (c *Client) Pair(ctx context.Context, hub, code, priorMachineID string, wai
 	}
 	deadline := time.Now().Add(c.PollFor)
 	for mint := 0; ; mint++ {
-		keyID, secret, key := MintKey()
-		body, _ := json.Marshal(pairRequest{Code: code, KeyID: keyID, KeySecret: secret, PriorMachineID: priorMachineID})
+		if mint > 0 {
+			if key, err = renew(); err != nil {
+				return nil, fail(ProblemStore, err)
+			}
+		}
+		if !key.Valid() {
+			return nil, fail(ProblemStore, errors.New("the key to present is malformed"))
+		}
+		body, _ := json.Marshal(pairRequest{Code: code, KeyID: key.ID, KeySecret: key.Secret, PriorMachineID: priorMachineID})
 		res, err := c.exchange(ctx, endpoint, body, deadline, waiting)
 		if errors.Is(err, errKeyIDTaken) {
 			// Each refusal counts against the code (five burn it), so a new key is tried twice at most.
@@ -265,9 +298,23 @@ func (c *Client) Pair(ctx context.Context, hub, code, priorMachineID string, wai
 		if err != nil {
 			return nil, err
 		}
-		res.Hub, res.KeyID, res.Key = hub, keyID, key
+		res.Hub, res.KeyID, res.Key = hub, key.ID, key.String()
 		return res, nil
 	}
+}
+
+// Final reports whether a pairing error is the hub's answer about the code, which trying again cannot change, rather than
+// a network, rate or local storage problem that may pass.
+func Final(err error) bool {
+	var pe *Error
+	if !errors.As(err, &pe) {
+		return false
+	}
+	switch pe.Problem {
+	case ProblemNetwork, ProblemRate, ProblemStore:
+		return false
+	}
+	return true
 }
 
 // exchange posts one key until the hub gives a final answer.

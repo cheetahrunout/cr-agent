@@ -1,0 +1,24 @@
+{
+  "v": 1, "t": "hello",
+  "agent_version": "0.2.9", "proto": "1.1", "platform": "linux-amd64", "backend": "cuda",
+  "capabilities": ["config"],
+  "supported_archs": [],
+  "llama_tag": "b9100",
+  "hardware": { "pools": [], "cpu": {}, "ram_mb": 0, "disk_free_mb": 0, "os": "Linux" },
+  "engine": "loaded",
+  "model_id": "qwen4-35b-a3b-q8_0",
+  "models": [],
+  "jobs": [],
+  "inflight": [],
+  "local_pause": false,
+  "mode": "connector",
+  "runtime": "container",
+  "server": {
+    "reachable": true, "router": true, "slots": 4, "build": "b9100",
+    "models": [
+      { "model_id": "qwen4-35b-a3b-q8_0", "state": "loaded", "ctx": 524288, "vision": true },
+      { "model_id": "ggml-org-gemma-3-27b-it-gguf-q4_k_m", "state": "unloaded", "ctx": 131072, "vision": false },
+      { "model_id": "broken-model", "state": "failed", "ctx": 8192, "vision": false }
+    ]
+  }
+}

@@ -26,6 +26,42 @@ func TestPinned(t *testing.T) {
 	}
 }
 
+// The pre-tokenizer list of b12125 (ruling B87): the names of the models in use load, and qwen4, the
+// name Unsloth's Qwen4 files carry, is the one this engine fails on.
+func TestPinnedPreTokenizers(t *testing.T) {
+	l := Pinned()
+	for _, p := range []string{"qwen2", "qwen35", "llama-bpe", "gpt-4o", "deepseek-v3", "gemma4", "default", ""} {
+		if !l.KnowsPre(p) {
+			t.Errorf("pre-tokenizer %q missing from the generated list", p)
+		}
+	}
+	if l.KnowsPre("qwen4") || l.KnowsPre("Qwen35") || len(l.PreTokenizers()) < 50 {
+		t.Errorf("pre-tokenizer list wrong: %d entries", len(l.PreTokenizers()))
+	}
+	for _, p := range l.PreTokenizers() {
+		if p == "" || strings.HasPrefix(p, "#") {
+			t.Errorf("a comment or an empty line was read as a name: %q", p)
+		}
+	}
+}
+
+// Only a tokenizer that reads tokenizer.ggml.pre is checked: the engine ignores the key elsewhere.
+func TestPreTokenizerOf(t *testing.T) {
+	for _, c := range []struct{ model, pre, want string }{
+		{"gpt2", "qwen4", "qwen4"},
+		{"gpt2", "", ""},
+		{"whitespace", "x", "x"},
+		{"hybriddna", "x", "x"},
+		{"llama", "qwen4", ""},
+		{"gemma4", "whatever", ""},
+		{"", "qwen4", ""},
+	} {
+		if got := PreTokenizer(c.model, c.pre); got != c.want {
+			t.Errorf("PreTokenizer(%q, %q) = %q, want %q", c.model, c.pre, got, c.want)
+		}
+	}
+}
+
 // The allow-list lets through what the agent needs and nothing that could carry a prompt (ruling B16).
 // The lines are real output of b12125. A line is allowed by the function that wrote it, never by
 // the words in it: the engine's request-time lines quote the request.
@@ -73,8 +109,9 @@ func TestStderrAllowList(t *testing.T) {
 
 func TestParseRejects(t *testing.T) {
 	archs := "# Architectures of llama.cpp b12125\nllama\n"
+	pres := "# Pre-tokenizers of llama.cpp b12125\nqwen2\n"
 	good := `{"llama_tag":"b12125","upstream":"https://github.com/ggml-org/llama.cpp/releases/download/b12125/","archives":[{"name":"a.zip","sha256":"` + strings.Repeat("a", 64) + `"}],"stderr_allow":["x"]}`
-	if _, err := Parse([]byte(good), archs); err != nil {
+	if _, err := Parse([]byte(good), archs, pres); err != nil {
 		t.Fatal(err)
 	}
 	for name, lock := range map[string]string{
@@ -87,14 +124,20 @@ func TestParseRejects(t *testing.T) {
 		"bad pattern":     strings.Replace(good, `["x"]`, `["("]`, 1),
 		"not json":        "{",
 	} {
-		if _, err := Parse([]byte(lock), archs); err == nil {
+		if _, err := Parse([]byte(lock), archs, pres); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
 	}
-	if _, err := Parse([]byte(good), "# Architectures of llama.cpp b99999\nllama\n"); err == nil {
+	if _, err := Parse([]byte(good), "# Architectures of llama.cpp b99999\nllama\n", pres); err == nil {
 		t.Error("an architecture list of another tag was accepted")
 	}
-	if _, err := Parse([]byte(good), "# b12125\n"); err == nil {
+	if _, err := Parse([]byte(good), "# b12125\n", pres); err == nil {
 		t.Error("an empty architecture list was accepted")
+	}
+	if _, err := Parse([]byte(good), archs, "# Pre-tokenizers of llama.cpp b99999\nqwen2\n"); err == nil {
+		t.Error("a pre-tokenizer list of another tag was accepted")
+	}
+	if _, err := Parse([]byte(good), archs, "# b12125\n"); err == nil {
+		t.Error("an empty pre-tokenizer list was accepted")
 	}
 }

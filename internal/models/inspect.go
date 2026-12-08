@@ -8,6 +8,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/cheetahrunout/cr-agent/internal/enginelock"
 	"github.com/cheetahrunout/cr-agent/internal/gguf"
 	"github.com/cheetahrunout/cr-agent/internal/hf"
 	"github.com/cheetahrunout/cr-agent/internal/protocol"
@@ -56,7 +57,7 @@ func (f *Facts) Result() map[string]any {
 	if h.FileType >= 0 {
 		kv["file_type"] = h.FileType
 	}
-	return map[string]any{
+	r := map[string]any{
 		"arch": h.Arch,
 		"kv":   kv,
 		"tensors_bytes": map[string]any{
@@ -67,6 +68,43 @@ func (f *Facts) Result() map[string]any {
 		},
 		"split_count": h.SplitCount,
 	}
+	// Only the name the engine will look up: the hub compares it with hello.supported_pre_tokenizers.
+	// A name longer than 64 bytes is cut there; it is on no list either way, and neither is the cut one,
+	// since every real name is shorter.
+	if pre := enginelock.PreTokenizer(h.TokenizerModel, h.PreTokenizer); pre != "" {
+		if len(pre) > 64 {
+			pre = pre[:64]
+		}
+		r["pre_tokenizer"] = pre
+	}
+	return r
+}
+
+// preTokenizerError refuses a model whose pre-tokenizer the pinned engine does not know (ruling B87):
+// llama-server would fail on it seconds into every load, whatever the quantisation.
+func preTokenizerError(h *gguf.Header) *Error {
+	pre := enginelock.PreTokenizer(h.TokenizerModel, h.PreTokenizer)
+	l := enginelock.Pinned()
+	if l.KnowsPre(pre) {
+		return nil
+	}
+	return &Error{Code: protocol.ErrUnsupported, Field: "pre_tokenizer",
+		Message: "this model needs a newer engine: its pre-tokenizer '" + plainName(pre) + "' is not in llama.cpp " + l.Tag + "; it will work after an agent update"}
+}
+
+// plainName keeps a name read from a file fit for a message: short, and only the characters names
+// of pre-tokenizers use.
+func plainName(s string) string {
+	if len(s) > 64 {
+		s = s[:64]
+	}
+	b := []byte(s)
+	for i, c := range b {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '_' || c == '-') {
+			b[i] = '?'
+		}
+	}
+	return string(b)
 }
 
 // Inspect reads a GGUF header without loading the model and without writing anything: from the
@@ -132,13 +170,19 @@ func (m *Manager) Inspect(ctx context.Context, a *protocol.InspectArgs) (*Facts,
 			return f, nil
 		}
 	}
+	return m.inspectRemote(ctx, a.Repo, a.Commit, a.File)
+}
+
+// inspectRemote reads a header by Range from Hugging Face: the first 4 MB, and up to 32 MB when the
+// header is longer. The caller holds m.inspect.
+func (m *Manager) inspectRemote(ctx context.Context, repo, commit, file string) (*Facts, *Error) {
 	ctx, cancel := context.WithTimeout(ctx, inspectNetTime)
 	defer cancel()
 
 	var buf bytes.Buffer
 	var total int64 = -1
 	read := func(offset, length int64) *Error {
-		body, err := m.o.HF.Open(ctx, a.Repo, a.Commit, a.File, offset, length, "")
+		body, err := m.o.HF.Open(ctx, repo, commit, file, offset, length, "")
 		if err != nil {
 			var se *hf.StatusError
 			switch {

@@ -17,6 +17,9 @@ type File struct {
 	SplitCount int
 	DataBytes  int  // bytes of fake weights per tensor
 	NoHeads    bool // no attention head counts in the header: the fit check's unknown layout
+	// TokenizerModel and Pre are tokenizer.ggml.model and tokenizer.ggml.pre, left out when "".
+	TokenizerModel string
+	Pre            string
 }
 
 // Default is a 2-block "llama" model.
@@ -80,6 +83,14 @@ func modelKVs(b *w, f File) int {
 	n++
 	if f.Template {
 		b.kvStr("tokenizer.chat_template", "{{ messages }}")
+		n++
+	}
+	if f.TokenizerModel != "" {
+		b.kvStr("tokenizer.ggml.model", f.TokenizerModel)
+		n++
+	}
+	if f.Pre != "" {
+		b.kvStr("tokenizer.ggml.pre", f.Pre)
 		n++
 	}
 	return n

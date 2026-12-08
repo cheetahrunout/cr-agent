@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,6 +21,8 @@ import (
 	cragentroot "github.com/cheetahrunout/cr-agent"
 	"github.com/cheetahrunout/cr-agent/internal/agent"
 	"github.com/cheetahrunout/cr-agent/internal/approve"
+	"github.com/cheetahrunout/cr-agent/internal/connector"
+	"github.com/cheetahrunout/cr-agent/internal/container"
 	"github.com/cheetahrunout/cr-agent/internal/enginelock"
 	"github.com/cheetahrunout/cr-agent/internal/hf"
 	"github.com/cheetahrunout/cr-agent/internal/hw"
@@ -145,12 +148,16 @@ type app struct {
 	refresh  chan struct{}
 
 	available latestBox // the version the daily check offers, "" for none
-	root      string    // the install folder, when this agent runs from one
-	managed   bool
-	up        *updater.Updater
-	trayUp    atomic.Bool
-	quit      chan struct{}
-	code      int
+	// ownServer is the address of the host's own llama-server in connector mode (ruling B88), "" when the agent manages
+	// models; ownServerEnv says CR_SERVER chose it, so the tray does not offer to change it.
+	ownServer    string
+	ownServerEnv bool
+	root         string // the install folder, when this agent runs from one
+	managed      bool
+	up           *updater.Updater
+	trayUp       atomic.Bool
+	quit         chan struct{}
+	code         int
 }
 
 func run() int {
@@ -241,6 +248,9 @@ func run() int {
 	}
 	defer ap.stop()
 
+	if code := os.Getenv("CR_PAIR_CODE"); code != "" && o.pair == "" {
+		go ap.pairFromVariable(code)
+	}
 	if o.pair != "" {
 		if slug, err := ap.pair(o.pair, func() { log.Info("this PC was paired before: choose Replace key or a new name in the hub") }); err != nil {
 			log.Error("pairing failed", "why", pairingMessage(err))
@@ -415,9 +425,65 @@ func (ap *app) signalQuit() {
 	ap.tr.Close()
 }
 
+// serverChoice is the mode, chosen on this PC and never by the hub (ruling B88): the agent relays to the host's own
+// llama-server when CR_SERVER=host:port is set, or when the host chose one in the tray; else it manages models itself.
+// keyFile is where that server's API key is read from: CR_SERVER_KEY_FILE, or the file chosen in the tray.
+func serverChoice(getenv func(string) string, c store.Config) (addr, keyFile string, fromEnv bool, err error) {
+	if v := getenv("CR_SERVER"); v != "" {
+		addr, err = connector.ParseAddr(v)
+		if err != nil {
+			return "", "", true, fmt.Errorf("CR_SERVER: %w", err)
+		}
+		return addr, getenv("CR_SERVER_KEY_FILE"), true, nil
+	}
+	if c.ServerAddr != "" {
+		// config.json is a plain file: what it names is checked again at every start, like CR_SERVER.
+		addr, err = connector.ParseAddr(c.ServerAddr)
+		if err != nil {
+			return "", "", false, fmt.Errorf("the server address chosen in the tray: %w", err)
+		}
+		return addr, c.ServerKeyFile, false, nil
+	}
+	return "", "", false, nil
+}
+
+// newServer is the host's own server. A key file that cannot be read leaves the agent running without the key, saying so:
+// the server then refuses it, and the tray and log say the server does not answer. The key is never logged.
+func newServer(addr, keyFile string, log *slog.Logger) (*connector.Server, error) {
+	key := ""
+	if keyFile != "" {
+		k, err := connector.ReadKeyFile(keyFile)
+		if err != nil {
+			log.Error("the key of the host's own server is not used", "why", err.Error())
+		} else {
+			key = k
+		}
+	}
+	return connector.New(connector.Options{Addr: addr, Key: key, Log: log})
+}
+
+// osName is the OS string a connector's hello keeps of the hardware report.
+func osName(sys hw.System) string {
+	if sys.OS != "" {
+		return sys.OS
+	}
+	if runtime.GOOS == "linux" {
+		return "Linux"
+	}
+	return runtime.GOOS
+}
+
 // start builds everything and connects when this PC is paired.
 func (ap *app) start() error {
 	o, st, log := ap.o, ap.st, ap.log
+	addr, keyFile, fromEnv, err := serverChoice(os.Getenv, st.Config())
+	if err != nil {
+		return err
+	}
+	ap.ownServer, ap.ownServerEnv = addr, fromEnv
+	if addr != "" {
+		return ap.startConnector(addr, keyFile)
+	}
 	if o.modelsDir != "" {
 		dir, err := models.CheckFolder(o.modelsDir)
 		if err != nil {
@@ -428,7 +494,6 @@ func (ap *app) start() error {
 		}
 	}
 	ap.hfToken = storedToken(st, log)
-	var err error
 	if ap.hf, err = hf.New(hf.Options{Base: o.hfBase, UserAgent: "cr-agent/" + version, Token: func() string {
 		ap.mu.Lock()
 		defer ap.mu.Unlock()
@@ -470,9 +535,9 @@ func (ap *app) start() error {
 	}
 
 	cfg := agent.Config{
-		Version: version, LlamaTag: llamaTag, SupportedArchs: enginelock.Pinned().Archs(), EngineDir: o.engine, ModelGrant: ap.modelGrant, ModelGranted: ap.recordGrant, ModelFolderCheck: ap.modelFolderCheck, MemLimit: memCap, LogicalCores: sys.Logical,
+		Version: version, LlamaTag: llamaTag, SupportedArchs: enginelock.Pinned().Archs(), SupportedPre: enginelock.Pinned().PreTokenizers(), EngineDir: o.engine, ModelGrant: ap.modelGrant, ModelGranted: ap.recordGrant, ModelFolderCheck: ap.modelFolderCheck, MemLimit: memCap, LogicalCores: sys.Logical,
 		RAMTotal: int64(sys.RAMTotalMB) << 20, // the same figure hello reports as ram_mb, which the hub's budget uses
-		Log: log, Models: ap.mm, Store: st,
+		Log:      log, Models: ap.mm, Store: st,
 		Hardware: func(ctx context.Context) protocol.Hardware {
 			h, err := hw.Report(ctx, ap.mm.Dir())
 			if err != nil {
@@ -554,41 +619,11 @@ func (ap *app) start() error {
 	}
 	ap.a = agent.New(cfg)
 	ap.aRef.Store(ap.a)
-	if ap.up != nil {
-		ap.available.Store(ap.up.UpdateAvailable())
-		go ap.bootstrap()
-		go ap.healthGate()
-		go ap.pollLatest()
-	}
-	go ap.refreshLoop()
+	ap.run(cfg)
 	go ap.checkToken()
-
-	if stopWatch, err := power.Watch(func(e power.Event) {
-		if e == power.Suspend {
-			ap.a.Suspend()
-		} else {
-			ap.a.Resume()
-		}
-	}); err != nil {
-		log.Warn("sleep and wake are not watched", "err", err.Error())
-	} else {
-		_ = stopWatch // lives as long as the process
-	}
-
 	log.Info("cragent starting", "version", version, "llama_tag", llamaTag, "home", st.Dir(), "models_dir", ap.mm.Dir(),
 		"isolation", ap.a.Level().String(), "mem_cap_mb", memCap>>20, "paired", st.Paired(), "debug_build", debugBuild)
-
-	switch {
-	case o.key != "":
-		ap.mu.Lock()
-		ap.devKeyed = true
-		ap.mu.Unlock()
-		ap.a.Connect(ap.defaultHub, o.key)
-	case o.pair == "":
-		if !ap.a.ConnectStored() {
-			log.Info("not paired: choose Pair with the hub in the tray menu")
-		}
-	}
+	ap.connectAtStart()
 	if o.load && cfg.LocalModelPath != "" {
 		go func() {
 			if _, err := ap.a.Load(context.Background(), cfg.LocalModelID, cfg.LocalModelPath, supervisor.DefaultSettings(sys.Physical)); err != nil {
@@ -599,9 +634,150 @@ func (ap *app) start() error {
 	return nil
 }
 
+// run starts what both modes share: the release checks of an installed agent, the tray's refresh, and sleep and wake.
+func (ap *app) run(cfg agent.Config) {
+	if ap.up != nil {
+		ap.available.Store(ap.up.UpdateAvailable())
+		go ap.bootstrap()
+		go ap.healthGate()
+		go ap.pollLatest()
+	}
+	go ap.refreshLoop()
+	if stopWatch, err := power.Watch(func(e power.Event) {
+		if e == power.Suspend {
+			ap.a.Suspend()
+		} else {
+			ap.a.Resume()
+		}
+	}); err != nil {
+		ap.log.Warn("sleep and wake are not watched", "err", err.Error())
+	} else {
+		_ = stopWatch // lives as long as the process
+	}
+}
+
+// connectAtStart connects with the stored pairing, or the debug key, unless a pairing code is about to be used.
+func (ap *app) connectAtStart() {
+	switch {
+	case ap.o.key != "":
+		ap.mu.Lock()
+		ap.devKeyed = true
+		ap.mu.Unlock()
+		ap.a.Connect(ap.defaultHub, ap.o.key)
+	case ap.o.pair == "":
+		if !ap.a.ConnectStored() && os.Getenv("CR_PAIR_CODE") == "" {
+			ap.log.Info("not paired: choose Pair with the hub in the tray menu, or set CR_PAIR_CODE")
+		}
+	}
+}
+
+// startConnector builds the agent for connector mode (ruling B88): no engine, no sandbox, no model folder, no downloads and
+// no hardware scan. The agent relays to the one address the host set, and the hub never learns or sets that address.
+func (ap *app) startConnector(addr, keyFile string) error {
+	o, st, log := ap.o, ap.st, ap.log
+	if o.modelsDir != "" || o.model != "" || o.engine != "" {
+		log.Warn("the model folder, --model and --engine are not used: this agent relays to the host's own server")
+	}
+	srv, err := newServer(addr, keyFile, log)
+	if err != nil {
+		return err
+	}
+	// Only the OS string of the hardware report is sent; the scan itself is not run.
+	sys, _ := hw.QuerySystem(st.Dir())
+	osStr := osName(sys)
+	ap.tr = tray.New(ap.onAction)
+	cfg := agent.Config{
+		Version: version, LlamaTag: llamaTag, Log: log, Store: st, Connector: srv, Runtime: container.Runtime(),
+		Hardware: func(context.Context) protocol.Hardware { return protocol.Hardware{Pools: []protocol.Pool{}, OS: osStr} },
+		LatestVerified: func() string {
+			if ap.up != nil {
+				return ap.up.LatestVerified()
+			}
+			return ""
+		},
+		KeepAwake:    keepawake.New().Set,
+		OnChange:     ap.requestRefresh,
+		ResumedByHub: func() { ap.tr.Notify("Hosting resumed", "Sharing on this PC was resumed from the hub.") },
+	}
+	if ap.managed {
+		up, err := updater.New(updater.Config{Root: ap.root, Version: version, Store: st, Keys: trust.Keys(), Base: o.releaseBase, Log: log,
+			HubVersion: func() string {
+				if a := ap.aRef.Load(); a != nil {
+					return a.HubVersion()
+				}
+				return ""
+			},
+			StopEngine: func() {}}) // there is no engine: the host's server is left as it is
+		if err != nil {
+			return err
+		}
+		if err := up.Startup(); err != nil {
+			return fmt.Errorf("install check: %w", err)
+		}
+		ap.up = up
+		cfg.Updater, cfg.RolledBack = up, up.RolledBack
+		cfg.Restart = func() { ap.exit(layout.ExitRestart) }
+	}
+	ap.a = agent.New(cfg)
+	ap.aRef.Store(ap.a)
+	ap.run(cfg)
+	log.Info("cragent starting in connector mode", "version", version, "home", st.Dir(), "server", addr, "server_key", keyFile != "",
+		"server_answers", ap.a.ServerAnswers(), "runtime", cfg.Runtime, "set_by", map[bool]string{true: "CR_SERVER", false: "tray"}[ap.ownServerEnv],
+		"paired", st.Paired(), "debug_build", debugBuild)
+	ap.connectAtStart()
+	return nil
+}
+
 func (ap *app) stop() {
 	ap.a.Shutdown()
-	ap.mm.Close()
+	if ap.mm != nil {
+		ap.mm.Close()
+	}
+}
+
+// pairFromVariable pairs with the code the host set at deploy in CR_PAIR_CODE (ruling B86), used once. A refused code leaves
+// the agent up and unpaired, saying so: no exit, so no restart loop. A hub that cannot be reached is tried again for a while.
+func (ap *app) pairFromVariable(input string) {
+	log := ap.log
+	if ap.st.Paired() {
+		log.Info("CR_PAIR_CODE is ignored: this agent already holds a machine key in its state folder")
+		return
+	}
+	hub, code, err := pairing.ParseInput(input, ap.defaultHub)
+	if err != nil {
+		log.Error("CR_PAIR_CODE is not a pairing code this agent can use; it runs unpaired", "why", pairingMessage(err))
+		return
+	}
+	for try := 0; ; try++ {
+		ctx, cancel := context.WithTimeout(context.Background(), 11*time.Minute)
+		_, err := ap.a.PairByCode(ctx, hub, code, nil, func() {
+			log.Info("this PC was paired before: choose Replace key or Pair as new in the hub")
+		})
+		cancel()
+		switch {
+		case err == nil:
+			log.Info("paired with the code in CR_PAIR_CODE; the variable is not needed any more")
+			ap.requestRefresh()
+			return
+		case errors.Is(err, agent.ErrPairCodeIgnored):
+			if ap.st.Paired() {
+				log.Info("CR_PAIR_CODE is ignored: this agent already holds a machine key in its state folder")
+			} else {
+				log.Error("the hub refused the code in CR_PAIR_CODE before; the agent runs unpaired. Get a new code in the hub and set it")
+			}
+			return
+		case pairing.Final(err):
+			log.Error("the hub refused the code in CR_PAIR_CODE; the agent runs unpaired. Get a new code in the hub and set it", "why", pairingMessage(err))
+			ap.requestRefresh()
+			return
+		case try >= 12:
+			log.Error("pairing with CR_PAIR_CODE gave up; the agent runs unpaired. Restart it to try again", "why", pairingMessage(err))
+			return
+		}
+		wait := min(5*time.Second<<min(try, 5), 2*time.Minute)
+		log.Warn("pairing with CR_PAIR_CODE will be tried again", "why", pairingMessage(err), "in_s", int(wait.Seconds()))
+		time.Sleep(wait)
+	}
 }
 
 func (ap *app) paired() bool {
@@ -629,8 +805,12 @@ func (ap *app) trayState() tray.State {
 	paired := ap.paired()
 	in := ap.a.Snapshot(paired)
 	text, icon := status.Line(in)
-	s := tray.State{Status: text, Icon: icon, Paired: paired, Paused: in.Paused, ModelsDir: ap.mm.Dir(), Version: version,
-		UpdateAvailable: ap.available.Load(), SandboxBlocked: ap.a.SandboxBlocked(), LowIntegrity: ap.a.Level() == supervisor.LevelLowIntegrity}
+	s := tray.State{Status: text, Icon: icon, Paired: paired, Paused: in.Paused, Version: version, UpdateAvailable: ap.available.Load(),
+		OwnServer: ap.ownServer, OwnServerChoice: runtime.GOOS == "windows" && !ap.ownServerEnv}
+	if ap.mm != nil {
+		s.ModelsDir = ap.mm.Dir()
+		s.SandboxBlocked, s.LowIntegrity = ap.a.SandboxBlocked(), ap.a.Level() == supervisor.LevelLowIntegrity
+	}
 	if ap.q != nil {
 		s.Pending = ap.q.Pending()
 	}
@@ -642,6 +822,9 @@ func (ap *app) trayState() tray.State {
 
 // checkToken learns whether the stored token is accepted; the hub hears only present, absent or invalid.
 func (ap *app) checkToken() {
+	if ap.hf == nil {
+		return
+	}
 	ap.mu.Lock()
 	tok := ap.hfToken
 	ap.mu.Unlock()
@@ -709,9 +892,17 @@ func (ap *app) onAction(a tray.Action, arg string) {
 		_ = slug
 		ui.Info("This PC is now paired with the hub.")
 	case tray.ActHFToken:
-		ap.setToken()
+		if ap.mm != nil {
+			ap.setToken()
+		}
 	case tray.ActModelFolder:
-		ap.setFolder()
+		if ap.mm != nil {
+			ap.setFolder()
+		}
+	case tray.ActOwnServer:
+		ap.useOwnServer()
+	case tray.ActManagedAgain:
+		ap.useManagedAgain()
 	case tray.ActOpenHub:
 		hub := ap.st.Config().Hub
 		if hub == "" {
@@ -722,6 +913,10 @@ func (ap *app) onAction(a tray.Action, arg string) {
 		}
 	case tray.ActOpenLog:
 		_ = ui.Open(ap.st.LogPath())
+	case tray.ActOpenLogFolder:
+		// The folder rather than one file: agent.log, the older agent.log.1 and launcher.log go together
+		// when a host sends them to someone (ruling B82).
+		_ = ui.Open(filepath.Dir(ap.st.LogPath()))
 	case tray.ActChangelog:
 		// A plain file beside the log, so it opens in the host's own text viewer and goes with the logs on uninstall.
 		path := filepath.Join(filepath.Dir(ap.st.LogPath()), "changelog.txt")
@@ -733,12 +928,16 @@ func (ap *app) onAction(a tray.Action, arg string) {
 	case tray.ActAbout:
 		c := ap.st.Config()
 		text := "CR Agent " + version + "\nllama.cpp " + llamaTag + "\n" + isolationText(ap.a.Level())
+		if ap.ownServer != "" {
+			text = "CR Agent " + version + "\n" + ownServerText(ap.ownServer, ap.a.ServerAnswers())
+		}
 		for _, k := range trust.Keys() {
 			text += "\nRelease key id: " + k.ID.String()
 		}
 		if c.KeyID != "" {
 			text += "\nThis PC's machine key id: " + c.KeyID
 		}
+		text += "\nLog folder: " + filepath.Dir(ap.st.LogPath())
 		if ap.up != nil && ap.up.Unverified() {
 			text += "\nThis version's signed manifest could not be checked yet (offline, or the release is not published). Trying again."
 		}
@@ -751,9 +950,13 @@ func (ap *app) onAction(a tray.Action, arg string) {
 			ui.Error("The update did not install: " + err.Error() + ".")
 		}
 	case tray.ActSandbox:
-		ap.toggleSandbox()
+		if ap.mm != nil {
+			ap.toggleSandbox()
+		}
 	case tray.ActAddModels:
-		ap.addModels()
+		if ap.mm != nil {
+			ap.addModels()
+		}
 	case tray.ActQuit:
 		ap.tr.Close()
 	case tray.ActPending:
@@ -768,6 +971,73 @@ func (ap *app) onAction(a tray.Action, arg string) {
 }
 
 func (ap *app) engineSandboxed() bool { return ap.a.Level() == supervisor.LevelAppContainer }
+
+// ownServerText says in About where the agent relays to and whether that server answers.
+func ownServerText(addr string, answers bool) string {
+	state := "it answers"
+	if !answers {
+		state = "it does not answer"
+	}
+	return "Relaying to your own server at " + addr + " (" + state + ").\nCR Agent manages no models on this PC; your server decides what it logs."
+}
+
+// useOwnServer is the host's own choice, in the tray, to have the agent relay to their own llama-server (ruling B88).
+// Nothing from the hub leads here: the address and the key file are typed and chosen on this PC.
+func (ap *app) useOwnServer() {
+	if ap.ownServerEnv {
+		return
+	}
+	in, ok := ui.AskServerAddress(ap.ownServer)
+	if !ok || in == "" {
+		return
+	}
+	addr, err := connector.ParseAddr(in)
+	if err != nil {
+		ui.Error("CR Agent cannot use that address: " + err.Error() + ".")
+		return
+	}
+	keyFile, ok := ui.AskServerKeyFile()
+	if !ok {
+		return
+	}
+	if keyFile != "" {
+		if _, err := connector.ReadKeyFile(keyFile); err != nil {
+			ui.Error(err.Error() + ". Nothing was changed.")
+			return
+		}
+	}
+	if !ui.Confirm(ui.OwnServerText(addr), "Use my server") {
+		return
+	}
+	if err := ap.st.Update(func(c *store.Config) { c.ServerAddr, c.ServerKeyFile = addr, keyFile }); err != nil {
+		ui.Error("The choice could not be saved on this PC.")
+		return
+	}
+	ap.log.Info("the host chose their own server", "server", addr, "server_key", keyFile != "")
+	ap.restartForMode()
+}
+
+// useManagedAgain is the host's choice, in the tray, to let the agent manage models again.
+func (ap *app) useManagedAgain() {
+	if ap.ownServerEnv || ap.ownServer == "" || !ui.Confirm(ui.ManagedAgainText(ap.ownServer), "Manage models") {
+		return
+	}
+	if err := ap.st.Update(func(c *store.Config) { c.ServerAddr, c.ServerKeyFile = "", "" }); err != nil {
+		ui.Error("The choice could not be saved on this PC.")
+		return
+	}
+	ap.log.Info("the host chose to let the agent manage models again")
+	ap.restartForMode()
+}
+
+// restartForMode starts the agent again in the mode just chosen: the launcher does that for an installed agent.
+func (ap *app) restartForMode() {
+	if ap.managed {
+		ap.exit(layout.ExitRestart)
+		return
+	}
+	ui.Info("Quit CR Agent and start it again to switch.")
+}
 
 // isolationText says the engine's true level, for the About window.
 func isolationText(l supervisor.Level) string {

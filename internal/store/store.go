@@ -1,7 +1,8 @@
-// Package store keeps the agent's local config and state under %LOCALAPPDATA%\cr-agent:
+// Package store keeps the agent's local config and state under %LOCALAPPDATA%\cr-agent (CRAGENT_HOME in a container):
 //
 //	config.json          hub URL, machine id, slug, key id (public part), model folder, bounded config
-//	state\*.bin          secrets, each a DPAPI blob for the current user (machine key, HF token, approvals)
+//	state\*.bin          secrets, each a DPAPI blob for the current user (machine key, HF token, approvals); on other
+//	                     platforms a file only its owner can read (mode 0600, ruling B86)
 //	state\*.json         plain state (the model index)
 //	logs\agent.log       JSON lines
 //
@@ -38,6 +39,14 @@ type Config struct {
 	// and the host chose low integrity instead. The hub cannot set it. There is no setting below it: an older
 	// version's engine_normal_integrity is not read, and that host starts again from the AppContainer.
 	EngineLowIntegrity bool `json:"engine_low_integrity,omitempty"`
+	// ServerAddr is the host's own llama-server the agent relays to in connector mode (ruling B88), chosen in the tray on this
+	// PC. The hub cannot set or read it. Empty: the agent manages its own engine.
+	ServerAddr string `json:"server_addr,omitempty"`
+	// ServerKeyFile is the file that server's API key is read from; the key itself is not kept here.
+	ServerKeyFile string `json:"server_key_file,omitempty"`
+	// PairCodeRefused is the SHA-256 of a pairing code from CR_PAIR_CODE that the hub refused, so a restart with the same
+	// variable does not spend another attempt on it (ruling B86).
+	PairCodeRefused string `json:"pair_code_refused,omitempty"`
 }
 
 // Names of the secrets and state files.
@@ -46,6 +55,9 @@ const (
 	SecretHFToken     = "hf-token"
 	SecretApprovals   = "approvals"
 	SecretModelHashes = "model-hashes"
+	// SecretPendingPair is a machine key minted for a pairing by CR_PAIR_CODE, saved before the hub is asked, so a restart
+	// presents the same key again instead of spending the code on a new one (ruling B86).
+	SecretPendingPair = "pending-pair"
 	StateModels       = "models"
 )
 
@@ -183,6 +195,9 @@ func (s *Store) ReadSecret(name string) ([]byte, error) {
 	}
 	if err != nil {
 		return nil, err
+	}
+	if err := checkPrivate(path); err != nil {
+		return nil, fmt.Errorf("%s: %w", name, err)
 	}
 	plain, err := s.p.Unprotect(name, blob)
 	if err != nil {

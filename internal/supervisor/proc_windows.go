@@ -321,20 +321,25 @@ var engineEnvAllow = map[string]bool{
 
 // childEnv builds the engine's environment from the allowlist. PATH is fixed to the system folders:
 // the engine's own DLLs are found beside it, and the CUDA driver is in System32. gpuSelect "0".."7"
-// limits the engine to that GPU, whatever the variable said before.
+// limits the engine to that GPU, whatever the variables said before. The index is nvidia-smi's, which
+// counts by PCI bus; CUDA counts the fastest card first unless told otherwise, so on a PC with two
+// different cards the index alone could name the other one. CUDA_DEVICE_ORDER=PCI_BUS_ID makes the
+// card the host picked the card CUDA uses.
 func childEnv(gpuSelect string) []string {
+	selected := len(gpuSelect) == 1 && gpuSelect[0] >= '0' && gpuSelect[0] <= '7'
 	var env []string
 	for _, kv := range os.Environ() {
 		name, _, ok := strings.Cut(kv, "=")
-		if ok && engineEnvAllow[strings.ToUpper(name)] {
+		name = strings.ToUpper(name)
+		if ok && engineEnvAllow[name] && !(selected && name == "CUDA_DEVICE_ORDER") {
 			env = append(env, kv)
 		}
 	}
 	if sys, err := windows.GetSystemDirectory(); err == nil {
 		env = append(env, "PATH="+sys+";"+filepath.Dir(sys))
 	}
-	if len(gpuSelect) == 1 && gpuSelect[0] >= '0' && gpuSelect[0] <= '7' {
-		env = append(env, "CUDA_VISIBLE_DEVICES="+gpuSelect)
+	if selected {
+		env = append(env, "CUDA_DEVICE_ORDER=PCI_BUS_ID", "CUDA_VISIBLE_DEVICES="+gpuSelect)
 	}
 	sort.Slice(env, func(i, j int) bool { return strings.ToUpper(env[i]) < strings.ToUpper(env[j]) })
 	return env

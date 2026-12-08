@@ -246,7 +246,7 @@ func realImport(t *testing.T, engineDir, model string, level supervisor.Level) {
 		t.Fatalf("the engine is not on the GPU in its sandbox: %v", r)
 	}
 	// Which level really ran shows in how the agent reaches it: only the AppContainer has no port.
-	base, _, _, ok := a.target()
+	base, _, _, ok := a.target("")
 	if !ok || strings.Contains(base, "127.0.0.1") != (level == supervisor.LevelLowIntegrity) {
 		t.Fatalf("level %v reached at %s", level, base)
 	}

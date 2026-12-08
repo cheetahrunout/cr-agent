@@ -604,6 +604,12 @@ func (m *Manager) ResolveProgress(modelID string, progress HashProgress) (*Loada
 	if err := setNames(names); err != nil {
 		return nil, errf(protocol.ErrUnsupported, "%s", err.Error())
 	}
+	// The engine's pre-tokenizer list comes before minutes of hashing. A model it does not know is
+	// refused and left on disk as it is: it loads after an agent update (ruling B87).
+	if perr := preTokenizerOfFile(path); perr != nil {
+		m.log.Warn("load refused: the engine does not know the model's pre-tokenizer", "model_id", modelID, "why", perr.Message)
+		return nil, perr
+	}
 	if herr := m.checkHashes(e, dir, files, progress); herr != nil {
 		return nil, herr
 	}
@@ -758,6 +764,21 @@ func checkFile(path string) (*gguf.Header, int64, error) {
 		return nil, 0, err
 	}
 	return h, st.Size(), h.CheckLayout(uint64(st.Size()))
+}
+
+// preTokenizerOfFile is preTokenizerError for a file on disk. A header that cannot be read passes
+// here: the full GGUF check after the hashes reports it.
+func preTokenizerOfFile(path string) *Error {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	h, err := gguf.Parse(f, gguf.MaxHeaderBytes, time.Now().Add(2*time.Second))
+	if err != nil {
+		return nil
+	}
+	return preTokenizerError(h)
 }
 
 // setNames checks that a model's files can load as one model: a single file, or every part of one

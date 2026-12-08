@@ -76,7 +76,7 @@ func TestEveryLevelIsLowIntegrity(t *testing.T) {
 func TestChildEnvIsAnAllowlist(t *testing.T) {
 	for k, v := range map[string]string{"LLAMA_ARG_RPC": "10.0.0.1:50052", "HF_TOKEN": "hf_secret", "CRAGENT_KEY": "crm_secret",
 		"GGML_BACKEND_PATH": `C:\evil\x.dll`, "CUDA_INJECTION64_PATH": `C:\evil\y.dll`, "SOME_OTHER_APP_TOKEN": "s", "PATH": `C:\evil;C:\other`,
-		"CUDA_CACHE_MAXSIZE": "1000", "CUDA_VISIBLE_DEVICES": "5"} {
+		"CUDA_CACHE_MAXSIZE": "1000", "CUDA_VISIBLE_DEVICES": "5", "CUDA_DEVICE_ORDER": "FASTEST_FIRST"} {
 		t.Setenv(k, v)
 	}
 	cmd := sys32(t, "cmd.exe")
@@ -96,6 +96,10 @@ func TestChildEnvIsAnAllowlist(t *testing.T) {
 	out, _, _ = runSpawn(t, spawnOptions{Exe: cmd, Args: []string{"/c", "set"}, Dir: os.TempDir(), GPUSelect: "1"})
 	if !strings.Contains(out, "CUDA_VISIBLE_DEVICES=1") {
 		t.Errorf("gpu_select 1 did not reach the engine:\n%s", out)
+	}
+	// The index is nvidia-smi's, so CUDA must count the same way, whatever the PC's own setting says.
+	if !strings.Contains(out, "CUDA_DEVICE_ORDER=PCI_BUS_ID") || strings.Contains(out, "FASTEST_FIRST") {
+		t.Errorf("gpu_select 1 without CUDA's PCI bus order:\n%s", out)
 	}
 	out, _, _ = runSpawn(t, spawnOptions{Exe: cmd, Args: []string{"/c", "set"}, Dir: os.TempDir(), GPUSelect: "all"})
 	if strings.Contains(out, "CUDA_VISIBLE_DEVICES") {

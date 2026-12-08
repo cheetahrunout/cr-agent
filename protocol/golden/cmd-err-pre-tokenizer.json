@@ -1,0 +1,2 @@
+{ "v": 1, "t": "cmd.err", "id": "c-01JCKZ3Q9X8YB7N6M5P4R3S2T5", "code": "unsupported", "field": "pre_tokenizer",
+  "message": "this model needs a newer engine: its pre-tokenizer 'qwen4' is not in llama.cpp b12125; it will work after an agent update" }

@@ -1,0 +1,10 @@
+{ "v": 1, "t": "status", "engine": "loading", "model_id": "ggml-org-gemma-3-27b-it-gguf-q4_k_m",
+  "jobs": [],
+  "local_pause": false,
+  "server": {
+    "reachable": true, "router": true, "slots": 4, "build": "b9100",
+    "models": [
+      { "model_id": "qwen4-35b-a3b-q8_0", "state": "unloaded", "ctx": 524288, "vision": true },
+      { "model_id": "ggml-org-gemma-3-27b-it-gguf-q4_k_m", "state": "loading", "ctx": 131072, "vision": false }
+    ]
+  } }

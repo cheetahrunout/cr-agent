@@ -125,7 +125,7 @@ func setup(t *testing.T) (*Agent, *fakeEngine, chan *hub, func()) {
 	log := slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	a := New(Config{
 		Version: "0.0.1", LlamaTag: "test", LocalModelID: "smollm2-360m-q8_0", LocalModelPath: "local.gguf", Log: log,
-		LogicalCores: 4,
+		LogicalCores: 4, SupportedPre: []string{"default", "qwen35"},
 		Start: func(ctx context.Context, c supervisor.Config) (Engine, error) {
 			if c.Alias != "smollm2-360m-q8_0" || c.ModelPath != "local.gguf" {
 				return nil, fmt.Errorf("alias %q path %q", c.Alias, c.ModelPath)
@@ -173,6 +173,9 @@ func TestHubDrivesAgent(t *testing.T) {
 	hello := h.next("hello", 2*time.Second)
 	if hello["proto"] != "1.0" || hello["engine"] != "unloaded" {
 		t.Fatalf("hello %v", hello)
+	}
+	if pre, _ := hello["supported_pre_tokenizers"].([]any); len(pre) != 2 || pre[1] != "qwen35" {
+		t.Fatalf("hello supported_pre_tokenizers %v", hello["supported_pre_tokenizers"])
 	}
 	h.send(`{"v":1,"t":"welcome","proto":"1.0","mode":"normal","ping_interval_s":25,"limits":{"max_frame":262144,"max_body":262144}}`)
 	h.send(`{"v":1,"t":"ping","ts":1793870000123}`)

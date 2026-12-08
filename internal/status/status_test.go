@@ -27,8 +27,11 @@ func TestPrecedence(t *testing.T) {
 		{"paused beats update and engine error", func(i *Input) {}, "Paused", IconGrey},
 		{"reconnecting", func(i *Input) { i.Paused = false; i.Link = link.PhaseDown }, "Reconnecting", IconRing},
 		{"connecting", func(i *Input) { i.Paused = false; i.Link = link.PhaseConnecting }, "Connecting", IconRing},
-		{"update required beats engine error", func(i *Input) { i.Paused = false }, "Update required", IconGreyBang},
-		{"engine error beats occupancy", func(i *Input) { i.Paused = false; i.Mode = "normal" }, "engine error", IconGreyBang},
+		{"update required beats a failed load", func(i *Input) { i.Paused = false }, "Update required", IconGreyBang},
+		{"in use beats a failed load", func(i *Input) { i.Paused = false; i.Mode = "normal" }, "in use · downloading 50 %", IconAmber},
+		{"a failed load leaves the PC shared (ruling B82)", func(i *Input) {
+			i.Paused, i.Mode, i.Inflight, i.Downloading = false, "normal", 0, false
+		}, "Connected · sharing · last load failed", IconGreen},
 		{"in use", func(i *Input) { i.Paused = false; i.Mode = "normal"; i.Engine = protocol.EngineLoaded }, "in use · downloading 50 %", IconAmber},
 		{"loading", func(i *Input) {
 			i.Paused, i.Mode, i.Engine, i.Inflight, i.Downloading = false, "normal", protocol.EngineLoading, 0, false

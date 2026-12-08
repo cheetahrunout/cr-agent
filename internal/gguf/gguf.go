@@ -74,6 +74,11 @@ type Header struct {
 	ParameterCount  int64 // general.parameter_count, else the sum of tensor elements
 	HasChatTemplate bool
 	Alignment       uint64
+	// TokenizerModel is tokenizer.ggml.model and PreTokenizer tokenizer.ggml.pre, "" when absent. The
+	// engine refuses a pre-tokenizer name it does not know, so the agent checks it before a download
+	// and before a load (ruling B87).
+	TokenizerModel string
+	PreTokenizer   string
 
 	Tensors    []Tensor
 	DataOffset uint64 // absolute offset of the data section
@@ -396,6 +401,8 @@ func Parse(src io.Reader, limit uint64, deadline time.Time) (*Header, error) {
 	}
 	h.Arch = str("general.architecture")
 	h.Name = str("general.name")
+	h.TokenizerModel = str("tokenizer.ggml.model")
+	h.PreTokenizer = str("tokenizer.ggml.pre")
 	h.FileType = num("general.file_type")
 	if a := num("general.alignment"); a > 0 {
 		if a > 1<<20 || a&(a-1) != 0 {

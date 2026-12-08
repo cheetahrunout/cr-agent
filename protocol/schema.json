@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/cheetahrunout/cr-agent/protocol/schema.json",
   "title": "CR agent link protocol v1",
-  "description": "Frames carried over the agent's WebSocket. proto 1.0. Minor versions add optional fields only.",
+  "description": "Frames carried over the agent's WebSocket. proto 1.1 (1.1 adds mode, runtime and server for a connector, ruling B88). Minor versions add optional fields only.",
   "oneOf": [
     { "$ref": "#/$defs/hello" }, { "$ref": "#/$defs/welcome" }, { "$ref": "#/$defs/reject" },
     { "$ref": "#/$defs/hw" }, { "$ref": "#/$defs/status" },
@@ -93,6 +93,31 @@
       }
     },
 
+    "machineMode": { "enum": ["managed", "connector"], "description": "proto 1.1 (ruling B88): a connector relays to its host's own llama-server; absent means managed" },
+    "runtime": { "enum": ["native", "container"], "description": "proto 1.1 (ruling B86): whether the agent runs in a container" },
+    "serverModel": {
+      "type": "object", "additionalProperties": false,
+      "required": ["model_id", "state", "ctx", "vision"],
+      "properties": {
+        "model_id": { "$ref": "#/$defs/modelId" },
+        "state": { "enum": ["loaded", "loading", "unloaded", "failed"] },
+        "ctx": { "type": "integer", "minimum": 1, "maximum": 16777216, "description": "the context one slot of the server gives: what each person gets" },
+        "vision": { "type": "boolean" }
+      }
+    },
+    "server": {
+      "description": "proto 1.1 (ruling B88): what a connector's agent read from its host's own llama-server. Never the server's address or key.",
+      "type": "object", "additionalProperties": false,
+      "required": ["reachable", "router", "slots", "models"],
+      "properties": {
+        "reachable": { "type": "boolean" },
+        "router": { "type": "boolean", "description": "llama.cpp's router mode: the server loads and unloads the models it lists when asked" },
+        "slots": { "type": "integer", "minimum": 1, "maximum": 64 },
+        "build": { "type": "string", "maxLength": 64 },
+        "models": { "type": "array", "items": { "$ref": "#/$defs/serverModel" }, "maxItems": 64 }
+      }
+    },
+
     "hello": {
       "type": "object", "additionalProperties": false,
       "required": ["v", "t", "agent_version", "proto", "platform", "backend", "capabilities", "supported_archs", "llama_tag", "hardware", "engine", "models", "jobs", "inflight", "local_pause"],
@@ -104,6 +129,7 @@
         "backend": { "enum": ["cuda", "metal", "vulkan", "cpu"] },
         "capabilities": { "type": "array", "items": { "enum": ["chunked_bodies", "vision", "config", "inspect", "parallel"] } },
         "supported_archs": { "type": "array", "items": { "type": "string" } },
+        "supported_pre_tokenizers": { "type": "array", "items": { "type": "string", "maxLength": 64 }, "maxItems": 1024, "description": "tokenizer.ggml.pre names the pinned engine loads (agent 0.2.9, ruling B87); absent from older agents, which check nothing" },
         "llama_tag": { "type": "string" },
         "hardware": { "$ref": "#/$defs/hardware" },
         "engine": { "$ref": "#/$defs/engineState" },
@@ -116,7 +142,10 @@
         "local_pause": { "type": "boolean" },
         "hf_token": { "enum": ["absent", "present", "invalid"] },
         "latest_verified_release": { "$ref": "#/$defs/semver" },
-        "driver_ok": { "type": "boolean" }
+        "driver_ok": { "type": "boolean" },
+        "mode": { "$ref": "#/$defs/machineMode" },
+        "runtime": { "$ref": "#/$defs/runtime" },
+        "server": { "$ref": "#/$defs/server" }
       }
     },
     "welcome": {
@@ -150,7 +179,10 @@
         "local_pause": { "type": "boolean" },
         "sleeping": { "type": "boolean" },
         "gpu_pressure_mb": { "type": "integer" },
-        "update": { "type": "object", "additionalProperties": false, "properties": { "state": { "enum": ["downloading", "verifying", "installing", "restarting", "failed"] }, "pct": { "type": "number" }, "version": { "$ref": "#/$defs/semver" } } }
+        "update": { "type": "object", "additionalProperties": false, "properties": { "state": { "enum": ["downloading", "verifying", "installing", "restarting", "failed"] }, "pct": { "type": "number" }, "version": { "$ref": "#/$defs/semver" } } },
+        "mode": { "$ref": "#/$defs/machineMode" },
+        "runtime": { "$ref": "#/$defs/runtime" },
+        "server": { "$ref": "#/$defs/server" }
       }
     },
 
@@ -193,7 +225,8 @@
         "arch": { "type": "string" },
         "kv": { "type": "object", "additionalProperties": false, "properties": { "block_count": { "type": "integer" }, "context_length": { "type": "integer" }, "embedding_length": { "type": "integer" }, "head_count": { "type": "integer" }, "head_count_kv": { "type": "integer" }, "key_length": { "type": "integer" }, "value_length": { "type": "integer" }, "sliding_window": { "type": "integer" }, "n_vocab": { "type": "integer" }, "expert_count": { "type": "integer" }, "expert_used_count": { "type": "integer" }, "ssm_state": { "type": "integer" }, "file_type": { "type": "integer" } } },
         "tensors_bytes": { "type": "object", "additionalProperties": false, "properties": { "token_embd": { "type": "integer" }, "output": { "type": "integer" }, "per_layer_repeating": { "type": "integer" }, "total": { "type": "integer" } } },
-        "split_count": { "type": "integer", "minimum": 1 }
+        "split_count": { "type": "integer", "minimum": 1 },
+        "pre_tokenizer": { "type": "string", "maxLength": 64, "description": "tokenizer.ggml.pre when the file's tokenizer is one the engine reads it for (agent 0.2.9, ruling B87); absent when the file has none or the engine ignores it. Absent, \"default\" or a name in hello.supported_pre_tokenizers loads" }
       }
     },
 

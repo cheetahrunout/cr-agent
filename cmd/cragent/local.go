@@ -200,6 +200,15 @@ func (ap *app) statusText() []string {
 	}
 	if ap.ownServer != "" {
 		out = append(out, ownServerText(ap.ownServer, ap.a.ServerAnswers()))
+		r := ap.a.ServerReport()
+		kind := "one model"
+		if r.Router {
+			kind = "router mode"
+		}
+		out = append(out, fmt.Sprintf("Your server: %s, %d slots, build %s; the hub is offered:", kind, r.Slots, r.Build))
+		for _, m := range r.Models {
+			out = append(out, fmt.Sprintf("  %s  %s, %d context per person, images %v", m.ModelID, m.State, m.Ctx, m.Vision))
+		}
 	} else {
 		engine := in.Engine
 		if in.ModelID != "" {

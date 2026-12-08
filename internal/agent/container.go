@@ -26,3 +26,13 @@ func (a *Agent) containerHello(h *protocol.Hello) {
 
 // updateMessage is the text of update_by_host.
 const updateMessage = "this agent runs in a container: its host pulls the new image"
+
+// ServerReport is the last look at the host's own server in connector mode, for `cragent status`: what the hub is told, never
+// the server's address or key.
+func (a *Agent) ServerReport() protocol.ServerReport {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	r := a.server
+	r.Models = append([]protocol.ServerModel(nil), a.server.Models...)
+	return r
+}

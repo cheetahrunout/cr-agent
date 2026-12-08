@@ -68,8 +68,8 @@ try {
     $files = @(Get-ChildItem $pack -Recurse -File)
     "packed: $($files.Count) files, $([math]::Round(($files | Measure-Object Length -Sum).Sum / 1MB)) MB"
     if (-not $SkipScan) {
-        & pwsh -NoProfile -File (Join-Path $PSScriptRoot "scan-defender.ps1") -Path $pack, $ctx
-        if ($LASTEXITCODE -ne 0) { throw "the Defender scan did not pass" }
+        # It throws on a flag, a changed or removed file, or a scan that could not run.
+        & (Join-Path $PSScriptRoot "scan-defender.ps1") -Path $pack, $ctx
     }
 
     # 4. The image, from the same build cache: the files in it are the files just scanned.

@@ -37,7 +37,8 @@ RUN --mount=type=bind,from=engine,target=/dl go run ./tools/unpackengine -dl /dl
 # fetched from a package archive.
 # The CA certificates the agent checks the hub's, Hugging Face's and GitHub's TLS with: Debian's bundle from the same pinned
 # image (the Ubuntu base has none).
-RUN mkdir -p /out/lib /out/certs && cp /usr/lib/x86_64-linux-gnu/libgomp.so.1.0.0 /out/lib/  && cp /etc/ssl/certs/ca-certificates.crt /out/certs/
+RUN mkdir -p /out/lib /out/certs && cp /usr/lib/x86_64-linux-gnu/libgomp.so.1.0.0 /out/lib/ \
+ && cp /etc/ssl/certs/ca-certificates.crt /out/certs/
 
 # What the image packs, for the Defender scan before the image is built (scripts/build-image.ps1 exports this stage). Links
 # are followed, so a Windows folder can hold it: every link of the engine names a file of the same folder.
@@ -57,7 +58,7 @@ COPY --from=build /out/engine/ /opt/cr/engine/${ENGINE_TAG}/
 # /models (written by the agent, mounted read-only into the engine). Nothing else in the image is writable by it.
 RUN ln -s libgomp.so.1.0.0 /usr/lib/x86_64-linux-gnu/libgomp.so.1 && ldconfig \
  && test -x /opt/cr/engine/${ENGINE_TAG}/llama-server \
- && useradd --uid 65532 --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin cr \
+ && groupadd --gid 65532 cr && useradd --uid 65532 --gid 65532 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin cr \
  && mkdir -p /run/cr /data /models \
  && chown 65532:65532 /run/cr /data /models && chmod 0700 /run/cr /data && chmod 0755 /models
 ENV CRAGENT_HOME=/data CR_RUNTIME=container CR_SOCKET_DIR=/run/cr LANG=C.UTF-8

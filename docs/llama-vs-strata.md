@@ -158,6 +158,11 @@ Strata locks its table in RAM, so that memory cannot be paged out while the mode
 
 ## Where the data is
 
-`C:\Users\Admin\Desktop\AI\strata-trial\quality\`: `quality.py` and `quality_hard.py` (the questions and their checks),
-`run.sh` (starts each engine), `results-<engine>.json` and `results-hard-<engine>.json` (every answer in full), and each
-engine's log.
+`docs/llama-vs-strata-data/`: `quality.py` and `quality_hard.py` (the questions and their checks), `run.sh` (starts each
+engine), and `results-<engine>.json` and `results-hard-<engine>.json` (every answer in full). The engines' logs stayed in
+the trial folder on the owner's PC, `strata-trial\quality`.
+
+## Decided
+
+The owner, 2026-12-08 (ruling B89 in the hub's PLAN.md): Strata's Compact pack is offered as an option, never the default;
+llama.cpp stays the default; Ultra is not offered for this model.

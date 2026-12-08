@@ -176,6 +176,9 @@ func TestSubcommandsOnlyOffWindows(t *testing.T) {
 		}
 		return
 	}
+	if code, h := subcommand([]string{"nonsense"}); !h || code != 2 {
+		t.Fatal("an unknown word would start a second agent")
+	}
 	if len(os.Args) != 2 || os.Args[1] != "--no-tray" {
 		t.Fatalf("run not removed: %v", os.Args)
 	}

@@ -64,6 +64,10 @@ func subcommand(args []string) (int, bool) {
 		}
 	}
 	if _, ok := localCommands[args[0]]; !ok {
+		if !strings.HasPrefix(args[0], "-") { // a word that is no command must not start a second agent
+			fmt.Fprintln(os.Stderr, "cragent: unknown command "+args[0]+"; cragent help lists them")
+			return 2, true
+		}
 		return 0, false
 	}
 	return runLocal(args), true

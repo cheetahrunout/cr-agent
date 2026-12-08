@@ -2,6 +2,7 @@ package supervisor
 
 import (
 	"encoding/json"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -123,7 +124,7 @@ func TestStrataRunConfig(t *testing.T) {
 		t.Fatalf("server args %q", args)
 	}
 	env := strings.Join(strataEnv(`C:\ac\st`, `C:\ac\cuda`, `C:\x\components`), "\n")
-	for _, kv := range []string{"STRATA_NO_ACQUIRE=1", "STRATA_UPDATE_CHECK=0", "STRATA_OFFLINE=1", "HF_HUB_OFFLINE=1", `TEMP=C:\ac\st\temp`, `USERPROFILE=C:\ac\st\home`} {
+	for _, kv := range []string{"STRATA_NO_ACQUIRE=1", "STRATA_UPDATE_CHECK=0", "STRATA_OFFLINE=1", "HF_HUB_OFFLINE=1", "TEMP=" + filepath.Join(`C:\ac\st`, "temp"), "USERPROFILE=" + filepath.Join(`C:\ac\st`, "home")} {
 		if !strings.Contains(env, kv) {
 			t.Errorf("the environment lacks %s", kv)
 		}

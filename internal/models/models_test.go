@@ -498,7 +498,14 @@ func TestRestartResumes(t *testing.T) {
 	ch := make(chan Outcome, 1)
 	e.m.Download(args("tiny-q4_k_m", "unsloth/Tiny-GGUF", commitA, "Tiny-Q4_K_M.gguf"), func(o Outcome) { ch <- o })
 	e.waitJob("tiny-q4_k_m", "running")
-	time.Sleep(80 * time.Millisecond)
+	// The stop must come while the file is on its way: wait for the partial itself, not for a length of time, which a slow
+	// machine may spend before the first byte is written.
+	for i := 0; i < 400; i++ {
+		if st, err := os.Stat(tinyPath(e.root) + ".part"); err == nil && st.Size() > 0 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 	e.m.Close()
 	if o := <-ch; o.Err == nil {
 		t.Fatal("a download finished during shutdown")

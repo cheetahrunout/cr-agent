@@ -230,6 +230,6 @@ func cmdVerifyImage(args []string) error {
 		return err
 	}
 	cmds := imagerec.CommandsToPull(r)
-	fmt.Printf("ok: image %s@%s, version %s, release_seq %d\nto pull it:\n  %s\n  %s\n", r.Image, r.Digest, r.Version, r.ReleaseSeq, cmds[0], cmds[1])
+	fmt.Printf("ok: image %s@%s, version %s, release_seq %d\nhosts move to it with %s in .env, then: %s, %s\n", r.Image, r.Digest, r.Version, r.ReleaseSeq, imagerec.EnvLine(r), cmds[0], cmds[1])
 	return nil
 }

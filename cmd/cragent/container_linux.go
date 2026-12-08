@@ -155,7 +155,8 @@ func (ap *app) imageLines() []string {
 	}
 	if s.Newer {
 		out = append(out, "A newer image is published, checked against the release key: version "+s.Latest.Version+", "+s.Latest.Digest+".",
-			"To move to it, run beside compose.yaml:", "  "+s.Commands[0], "  "+s.Commands[1])
+			"To move to it, write this line in the .env beside compose.yaml:", "  "+s.EnvLine,
+			"then run there:", "  "+s.Commands[0], "  "+s.Commands[1])
 	} else if s.Latest != nil {
 		out = append(out, "Latest published image: version "+s.Latest.Version+" (not newer than this one).")
 	}

@@ -108,15 +108,16 @@ Adding checks the file and hashes it once; the hub then lists it for this machin
 A container never updates itself. Once a day, and at every start, the running agent fetches the signed image record
 (`image.json`) of the newest release from the same GitHub releases the Windows agent updates from, and checks its signature
 with the release key compiled into it. The hub has no part in this. When a newer image is published, `cragent status` shows
-its version and digest and the two commands that move to it:
+its version and digest, the line to write in the `.env` beside `compose.yaml`, and the two commands that move to it:
 
 ```sh
-docker pull ghcr.io/cheetahrunout/cr-agent@sha256:<new digest>
-CR_IMAGE_DIGEST=sha256:<new digest> docker compose up -d
+# in .env: CR_IMAGE_DIGEST=sha256:<new digest>
+docker compose pull
+docker compose up -d
 ```
 
-and write the new digest in `.env`. The hub's *Update* button on a container host is answered *update by host*: it tells you
-to pull the new image, and changes nothing itself.
+The hub's *Update* button is not offered for a container host; if an older hub sends the update anyway, the agent answers
+*update by host*: you pull the new image, and nothing is changed by the hub.
 
 `cragent status` also says whether the image you run is a signed one: the agent compares the digest your `.env` names with
 the signed record of its own version. It cannot see its own image from inside the container, so this checks your compose

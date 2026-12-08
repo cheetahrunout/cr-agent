@@ -68,7 +68,7 @@ func TestImageCheck(t *testing.T) {
 	srv.Latest = "0.3.0"
 	c.Check(context.Background())
 	s := c.Status()
-	if !s.Newer || s.Latest.Digest != newer || !strings.Contains(s.Commands[0], "@"+newer) || !strings.Contains(s.Commands[1], "CR_IMAGE_DIGEST="+newer) {
+	if !s.Newer || s.Latest.Digest != newer || s.EnvLine != "CR_IMAGE_DIGEST="+newer || s.Commands[0] != "docker compose pull" {
 		t.Fatalf("newer: %+v", s)
 	}
 

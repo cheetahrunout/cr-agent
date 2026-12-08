@@ -114,7 +114,7 @@ func TestShapeIsTheDraft(t *testing.T) {
 		t.Fatalf("got\n%s", got)
 	}
 	c := CommandsToPull(sample())
-	if c[0] != "docker pull ghcr.io/cheetahrunout/cr-agent@"+digest || !strings.HasPrefix(c[1], "CR_IMAGE_DIGEST="+digest+" ") {
+	if c[0] != "docker compose pull" || c[1] != "docker compose up -d" || EnvLine(sample()) != "CR_IMAGE_DIGEST="+digest {
 		t.Fatalf("commands %v", c)
 	}
 }

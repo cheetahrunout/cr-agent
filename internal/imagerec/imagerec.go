@@ -30,7 +30,7 @@ const (
 	// OldSigFile is the outgoing key's signature during a key rotation (ruling B20).
 	OldSigFile = "image.json.old.minisig"
 	// MaxSize bounds a record as fetched.
-	MaxSize = 64 << 10
+	MaxSize = 16 << 10 // the hub's own bound
 )
 
 // Engine is one engine in the image, with the SHA-256 of the upstream archives it was unpacked from.
@@ -84,7 +84,7 @@ func (r *Record) Validate() error {
 		return errors.New("image record: engines missing or too many")
 	}
 	for _, e := range r.Engines {
-		if (e.ID != "llama" && e.ID != "strata") || !reTag.MatchString(e.Tag) || len(e.SHA256) == 0 || len(e.SHA256) > 8 {
+		if (e.ID != "llama" && e.ID != "strata") || !reTag.MatchString(e.Tag) || len(e.SHA256) == 0 || len(e.SHA256) > 64 {
 			return fmt.Errorf("image record: bad engine %q", e.ID)
 		}
 		for _, h := range e.SHA256 {
@@ -182,11 +182,12 @@ func Sign(raw []byte, key *sign.Key) ([]byte, error) {
 	return key.Sign(raw, TrustedComment(r))
 }
 
-// CommandsToPull are the two commands a host runs to move to the image a verified record names: pull it by digest, then
-// start the services on it. The digest is written in the host's .env beside compose.yaml (docs/docker.md).
-func CommandsToPull(r *Record) [2]string {
-	return [2]string{
-		"docker pull " + r.Image + "@" + r.Digest,
-		"CR_IMAGE_DIGEST=" + r.Digest + " docker compose up -d",
-	}
+// EnvLine is the line of the host's .env beside compose.yaml that pins the image a verified record names
+// (compose.yaml reads the digest from it: docs/docker.md).
+func EnvLine(r *Record) string { return "CR_IMAGE_DIGEST=" + r.Digest }
+
+// CommandsToPull are the two commands a host runs, beside compose.yaml, once EnvLine is in its .env: pull the image the
+// digest names, then start the services on it. They are the commands the hub's download page shows.
+func CommandsToPull(*Record) [2]string {
+	return [2]string{"docker compose pull", "docker compose up -d"}
 }

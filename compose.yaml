@@ -19,7 +19,7 @@ x-locked: &locked
   read_only: true
   cap_drop: [ALL]
   security_opt: ["no-new-privileges:true"]
-  user: "65532:65532"           # the one user of both services, the owner of /run/cr in the image
+  user: "65532"           # the one user of both services, the owner of /run/cr in the image
   restart: unless-stopped
 
 services:

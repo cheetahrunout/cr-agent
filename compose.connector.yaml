@@ -24,7 +24,7 @@ services:
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
-    user: "65532:65532"
+    user: "65532"
     environment:
       CR_SERVER: "llama:8080"                       # host:port of your server, and nothing else
       CR_SERVER_KEY_FILE: /run/secrets/llama_key    # leave out, with the secrets, for a server without a key

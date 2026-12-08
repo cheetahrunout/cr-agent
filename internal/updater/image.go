@@ -36,6 +36,10 @@ type ImageConfig struct {
 	Transport http.RoundTripper // tests
 }
 
+// maxImageSeqStep bounds how far an image record's release_seq may move in one step, as for releases (ruling B20). Image
+// records have a sequence of their own.
+const maxImageSeqStep = 1000
+
 // ImageChecker runs the check and remembers what it verified.
 type ImageChecker struct {
 	cfg ImageConfig
@@ -158,6 +162,10 @@ func (c *ImageChecker) Check(ctx context.Context) error {
 	if err == nil {
 		c.own, st.OwnRaw, st.OwnSig = own, ownRaw, ownSig
 	}
+	if lerr == nil && c.latest != nil && latest.ReleaseSeq > c.latest.ReleaseSeq+maxImageSeqStep {
+		errs = append(errs, fmt.Errorf("latest: release_seq %d jumps more than %d past %d", latest.ReleaseSeq, maxImageSeqStep, c.latest.ReleaseSeq))
+		lerr = errors.New("sequence jump")
+	}
 	if lerr == nil && (c.latest == nil || latest.ReleaseSeq >= c.latest.ReleaseSeq) {
 		c.latest, st.LatestRaw, st.LatestSig = latest, latRaw, latSig
 	}
@@ -232,6 +240,7 @@ type ImageStatus struct {
 	Own       *imagerec.Record // the verified record of this version
 	Latest    *imagerec.Record // the verified latest record
 	Newer     bool             // Latest is a newer image than the one running: pull it
+	EnvLine   string           // the .env line that pins Latest, when Newer
 	Commands  [2]string        // the two commands to pull Latest, when Newer
 	Checked   time.Time        // the last check
 	LastError string           // what the last check could not do
@@ -246,7 +255,7 @@ func (c *ImageChecker) Status() ImageStatus {
 	if c.latest != nil && c.latest.Digest != c.cfg.Digest && (c.own == nil || c.latest.ReleaseSeq > c.own.ReleaseSeq) &&
 		semverLess(c.cfg.Version, c.latest.Version) {
 		s.Newer = true
-		s.Commands = imagerec.CommandsToPull(c.latest)
+		s.EnvLine, s.Commands = imagerec.EnvLine(c.latest), imagerec.CommandsToPull(c.latest)
 	}
 	return s
 }

@@ -10,6 +10,9 @@ type Tray struct{}
 // New makes a tray that cannot run.
 func New(func(Action, string)) *Tray { return &Tray{} }
 
+// NewHidden makes a tray that cannot run either.
+func NewHidden(func(Action, string), func(string, string)) *Tray { return &Tray{} }
+
 // Run fails: there is no tray on this platform yet.
 func (*Tray) Run(chan<- struct{}) error { return errors.New("tray: Windows only") }
 

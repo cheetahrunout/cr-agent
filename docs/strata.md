@@ -27,7 +27,7 @@ spike's numbers (`docs/strata-spike.md`). The protocol shapes are in `protocol/R
   layout `components\shapes\q4_lite\engine\0.1.77-windows-x86_64-cuda-cuda13\`, where its server reads the engine's version
   to know it takes `--parallel` and `--ram-reserve-mib`), refusing any file the lock does not list or whose bytes differ. Before
   the first Strata start of an agent run every installed file is hashed against the lock again. Turning Strata off removes
-  the folder. In a debug build `CRAGENT_STRATA` (or `--strata`) points at such an install instead; a release build refuses to
+  the folder. In a debug build `CRAGENT_STRATA` (or `--strata-dir`) points at such an install instead; a release build refuses to
   start with that variable set.
 - **The bridge**, `cmd/crbridge` (`crbridge.exe`, built and shipped in `versions\<v>\` with the agent): inside the same
   AppContainer and job as Strata's server, it listens on a Unix socket in the container's own folder and passes only

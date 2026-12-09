@@ -1,5 +1,8 @@
 // Command cragent is the CR agent: one tray icon on the host's PC, one outbound WebSocket to the hub.
 // It logs JSON lines to <home>\logs\agent.log (and to stderr when started from a console).
+//
+// Its command line is internal/cli's table (issue #7): cragent --status and cragent status are one command. The console
+// program bin\cragent.exe (cmd/cli) starts it with --console to run in a terminal's window instead of the tray (window.go).
 package main
 
 import (
@@ -7,20 +10,24 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"math/rand/v2"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	cragentroot "github.com/cheetahrunout/cr-agent"
 	"github.com/cheetahrunout/cr-agent/internal/agent"
 	"github.com/cheetahrunout/cr-agent/internal/approve"
+	"github.com/cheetahrunout/cr-agent/internal/cli"
 	"github.com/cheetahrunout/cr-agent/internal/connector"
 	"github.com/cheetahrunout/cr-agent/internal/container"
 	"github.com/cheetahrunout/cr-agent/internal/enginelock"
@@ -61,10 +68,21 @@ func main() {
 	if !dropRoot() {
 		os.Exit(2)
 	}
-	if code, ok := subcommand(os.Args[1:]); ok { // Linux: cragent <command>, answered by the running agent (local.go)
-		os.Exit(code)
+	if slices.Contains(os.Args[1:], "--console") {
+		attachConsole() // started by bin\cragent.exe: its window is this agent's (console_windows.go)
 	}
-	os.Exit(run())
+	inv, err := cli.Parse(os.Args[1:], os.Getenv)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "cragent:", strings.TrimPrefix(err.Error(), "usage: "))
+		os.Exit(2)
+	}
+	if inv.Cmd != "" { // an option that does one thing and exits, answered by the running agent if there is one (local.go)
+		os.Exit(command(inv))
+	}
+	if inContainer() && !inv.Run && len(inv.Set) > 0 { // cragent pair <code> in the container: to the agent there
+		os.Exit(forward(inv))
+	}
+	os.Exit(run(inv))
 }
 
 func env(name, def string) string {
@@ -92,11 +110,11 @@ func debugOnlyFlags(o options) []string {
 			set = append(set, name)
 		}
 	}
-	add(o.approve != "ask", "--approve")
+	add(o.approve != "ask", "--approve-mode")
 	add(o.hfBase != "", "--hf-base")
 	add(o.releaseBase != "", "--release-base")
 	add(o.engine != "", "--engine")
-	add(o.strata != "", "--strata")
+	add(o.strata != "", "--strata-dir")
 	add(o.key != "", "--key")
 	add(o.model != "", "--model")
 	add(o.modelID != "", "--model-id")
@@ -107,34 +125,75 @@ func debugOnlyFlags(o options) []string {
 
 type options struct {
 	home, hub, key, engine, model, modelID, modelsDir, pair, hfBase, approve, releaseBase, strata string
-	load, noMemCap, noTray, unpair, verbose                                                       bool
+	load, noMemCap, noTray, verbose                                                               bool
+	// console: started by bin\cragent.exe, in a terminal's window (issue #7). The rest are the command line's settings for
+	// the run (internal/cli): the host's own server or managed models, saved; an update first.
+	console                  bool
+	ownServer, serverKeyFile string
+	managedAgain, update     bool
 }
 
-func parseFlags() options {
+// parseFlags reads the agent's own flags (cli.Passthrough) and the run's settings from the table, a typed option before its
+// variable.
+func parseFlags(inv cli.Invocation) (options, error) {
 	var o options
-	flag.StringVar(&o.home, "home", env("CRAGENT_HOME", ""), "folder for config, state and logs (default %LOCALAPPDATA%\\cr-agent)")
-	flag.StringVar(&o.hub, "hub", env("CRAGENT_HUB", "wss://"+link.ProductionHost+"/agent"), "hub WebSocket URL a bare pairing code is used with")
-	flag.StringVar(&o.pair, "pair", "", "pair with the hub using this code or pairing string, then run")
-	flag.BoolVar(&o.unpair, "unpair", false, "forget this PC's machine key and exit")
-	flag.StringVar(&o.engine, "engine", devEnv("CRAGENT_ENGINE"), "debug builds only: folder with llama-server.exe")
-	flag.StringVar(&o.strata, "strata", devEnv("CRAGENT_STRATA"), "debug builds only: a Strata install (control and components), checked against strata.lock")
-	flag.StringVar(&o.modelsDir, "models-dir", "", "set the model folder (kept in the config)")
-	flag.BoolVar(&o.noMemCap, "no-mem-cap", false, "debug builds only: do not cap the engine's job memory at RAM - 4 GiB")
-	flag.BoolVar(&o.noTray, "no-tray", false, "run as a console program without the tray icon")
-	flag.BoolVar(&o.verbose, "v", false, "debug logging")
+	fs := flag.NewFlagSet("cragent", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	fs.StringVar(&o.home, "home", env("CRAGENT_HOME", ""), "folder for config, state and logs (default %LOCALAPPDATA%\\cr-agent)")
+	fs.StringVar(&o.hub, "hub", env("CRAGENT_HUB", "wss://"+link.ProductionHost+"/agent"), "hub WebSocket URL a bare pairing code is used with")
+	fs.StringVar(&o.engine, "engine", devEnv("CRAGENT_ENGINE"), "debug builds only: folder with llama-server.exe")
+	fs.StringVar(&o.strata, "strata-dir", devEnv("CRAGENT_STRATA"), "debug builds only: a Strata install (control and components), checked against strata.lock")
+	fs.BoolVar(&o.noMemCap, "no-mem-cap", false, "debug builds only: do not cap the engine's job memory at RAM - 4 GiB")
+	fs.BoolVar(&o.noTray, "no-tray", false, "run as a console program without the tray icon")
+	fs.BoolVar(&o.console, "console", false, "run in the window of bin\\cragent.exe, without the tray icon")
+	fs.BoolVar(&o.verbose, "v", false, "debug logging")
 	// Development aids.
-	flag.StringVar(&o.key, "key", "", "debug builds only: connect with this machine key instead of the stored pairing (or env CRAGENT_KEY)")
-	flag.StringVar(&o.model, "model", devEnv("CRAGENT_MODEL"), "debug builds only: a local .gguf outside the model folder")
-	flag.StringVar(&o.modelID, "model-id", "", "debug builds only: model id for --model (default: from the file name)")
-	flag.BoolVar(&o.load, "load", false, "debug builds only: load --model at start")
-	flag.StringVar(&o.hfBase, "hf-base", "", "debug builds only: a local stand-in for huggingface.co")
-	flag.StringVar(&o.releaseBase, "release-base", "", "debug builds only: a local stand-in for the GitHub release downloads")
-	flag.StringVar(&o.approve, "approve", "ask", "debug builds only: ask | allow | deny for downloads outside the publisher allowlist")
-	flag.Parse()
+	fs.StringVar(&o.key, "key", "", "debug builds only: connect with this machine key instead of the stored pairing (or env CRAGENT_KEY)")
+	fs.StringVar(&o.model, "model", devEnv("CRAGENT_MODEL"), "debug builds only: a local .gguf outside the model folder")
+	fs.StringVar(&o.modelID, "model-id", "", "debug builds only: model id for --model (default: from the file name)")
+	fs.BoolVar(&o.load, "load", false, "debug builds only: load --model at start")
+	fs.StringVar(&o.hfBase, "hf-base", "", "debug builds only: a local stand-in for huggingface.co")
+	fs.StringVar(&o.releaseBase, "release-base", "", "debug builds only: a local stand-in for the GitHub release downloads")
+	fs.StringVar(&o.approve, "approve-mode", "ask", "debug builds only: ask | allow | deny for downloads outside the publisher allowlist")
+	if err := fs.Parse(inv.Flags); err != nil {
+		return o, err
+	}
+	if fs.NArg() > 0 {
+		return o, fmt.Errorf("%s is not an option; cragent --help lists them", fs.Arg(0))
+	}
 	if o.key == "" {
 		o.key = devEnv("CRAGENT_KEY")
 	}
-	return o
+	// CR_PAIR_CODE is not read here: a code in the variable is used once, in the background, and only by an unpaired PC.
+	o.pair = inv.Set["pair"]
+	o.modelsDir = inv.Set["models-dir"]
+	o.update = inv.Typed("update")
+	o.managedAgain = inv.Typed("managed")
+	if inv.Typed("own-server") {
+		o.ownServer = inv.Set["own-server"]
+		o.serverKeyFile, _ = inv.Value("server-key-file", os.Getenv)
+	} else if inv.Typed("server-key-file") { // with CR_SERVER: the typed file wins over CR_SERVER_KEY_FILE
+		o.serverKeyFile = inv.Set["server-key-file"]
+	}
+	switch level, _ := inv.Value("log-level", os.Getenv); level {
+	case "debug":
+		o.verbose = true
+	case "", "info":
+	default:
+		return o, fmt.Errorf("CR_LOG_LEVEL is %q; it takes info or debug", level)
+	}
+	return o, nil
+}
+
+// getenv is os.Getenv, except that a server chosen on the command line wins over CR_SERVER and CR_SERVER_KEY_FILE.
+func (o options) getenv(name string) string {
+	switch {
+	case name == "CR_SERVER" && (o.ownServer != "" || o.managedAgain):
+		return ""
+	case name == "CR_SERVER_KEY_FILE" && o.serverKeyFile != "":
+		return o.serverKeyFile
+	}
+	return os.Getenv(name)
 }
 
 // app is the running agent with its tray.
@@ -171,10 +230,20 @@ type app struct {
 
 	strataBusy       strataStateBox // what the Strata install is doing, for the tray
 	strataInstalling atomic.Bool
+
+	// win is the console window the agent runs in instead of the tray (issue #7); nil in the tray and in a container.
+	win *window
+	// restartHold is 1 while a command from cragent installs an update, 2 once that update asked for the restart: the
+	// restart waits until the command's answer is written (installNewest).
+	restartHold atomic.Int32
 }
 
-func run() int {
-	o := parseFlags()
+func run(inv cli.Invocation) int {
+	o, err := parseFlags(inv)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "cragent:", err)
+		return 2
+	}
 	// An installed agent lives in <root>\versions\<version>\ beside the launcher's current.json.
 	root, layoutVersion, managed := "", "", false
 	if exe, err := os.Executable(); err == nil {
@@ -191,14 +260,24 @@ func run() int {
 			return 2
 		}
 	}
+	dialogs := !o.noTray && !o.console // a console window says it in the window instead
 	st, err := store.Open(home)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "cannot open the agent's folder:", err)
 		// A build without a console has no other way to say this. Nothing retries it: the file stays damaged.
-		if !o.noTray {
+		if dialogs {
 			ui.Error(openFailure(home, err))
 		}
 		return 2
+	}
+	var release func()
+	if o.console {
+		// One agent per PC: in a window, another agent is found before anything is written to the log they would share.
+		r, running := singleInstance(st.Dir())
+		if running {
+			return busy(st.Dir(), inv, o)
+		}
+		release = r
 	}
 	logFile := newLogWriter(st.LogPath())
 	defer logFile.Close()
@@ -206,7 +285,14 @@ func run() int {
 	if o.verbose {
 		level = slog.LevelDebug
 	}
-	log := slog.New(slog.NewJSONHandler(logFile, &slog.HandlerOptions{Level: level}))
+	var win *window
+	var handler slog.Handler = slog.NewJSONHandler(logFile, &slog.HandlerOptions{Level: level})
+	if o.console {
+		logFile.quiet() // the window gets plain lines, not the file's JSON
+		win = newWindow(os.Stdout)
+		handler = fanout{handler, &plainHandler{print: win.Println, level: level}}
+	}
+	log := slog.New(handler)
 	slog.SetDefault(log)
 
 	if set := debugOnlyFlags(o); !debugBuild && len(set) > 0 {
@@ -227,14 +313,6 @@ func run() int {
 		log.Error("hub URL refused", "err", err.Error())
 		return 2
 	}
-	if o.unpair {
-		if err := st.Unpair(); err != nil {
-			log.Error("unpair failed", "err", err.Error())
-			return 1
-		}
-		log.Info("unpaired: the machine key was removed from this PC")
-		return 0
-	}
 	if o.key != "" && !pairing.ValidKey(o.key) {
 		log.Error("machine key malformed (want crm_<8 base32>_<52 base32>)")
 		return 2
@@ -246,42 +324,68 @@ func run() int {
 		fmt.Fprintln(os.Stderr, "cragent:", err)
 		return 2
 	}
-	release, running := singleInstance(st.Dir())
-	if running {
-		log.Error("another CR agent is already running with this folder")
-		return 2
+	if release == nil {
+		r, running := singleInstance(st.Dir())
+		if running {
+			log.Error("another CR agent is already running with this folder")
+			return 2
+		}
+		release = r
 	}
 	defer release()
+	// The server chosen on the command line is saved, as the tray saves it (ruling B88).
+	if err := saveModeChoice(st, o, log); err != nil {
+		log.Error(err.Error())
+		return 2
+	}
 
 	ap := &app{o: o, log: log, st: st, defaultHub: defaultHub, refresh: make(chan struct{}, 1), hfState: hf.TokenAbsent,
-		root: root, managed: managed, quit: make(chan struct{}, 1)}
+		root: root, managed: managed, quit: make(chan struct{}, 1), win: win}
 	if err := ap.start(); err != nil {
 		log.Error("start failed", "err", err.Error())
 		ptr, perr := layout.ReadPointer(root)
 		text, code := startFailure(err, managed, managed && perr == nil && ptr.PendingSince != nil)
-		if text != "" && !o.noTray {
+		if text != "" && dialogs {
 			ui.Error(text)
 		}
 		return code
 	}
 	defer ap.stop()
+	if win != nil {
+		win.Println("CR Agent " + version + " runs in this window, without a tray icon: this PC is online while the window is open.")
+		win.Println("Ctrl+C or closing the window takes it offline. " + cli.KeyHelp)
+		defer win.Println("CR Agent stopped. This PC is offline in the hub.")
+	}
 
 	if code := os.Getenv("CR_PAIR_CODE"); code != "" && o.pair == "" {
 		go ap.pairFromVariable(code)
 	}
 	if o.pair != "" {
-		if slug, err := ap.pair(o.pair, func() { log.Info("this PC was paired before: choose Replace key or a new name in the hub") }); err != nil {
-			log.Error("pairing failed", "why", pairingMessage(err))
-			fmt.Fprintln(os.Stderr, pairingMessage(err))
-			// A PC that is already paired stays connected with the key it has (a code on the command
-			// line is used once; a later start with the same line must not leave the PC offline).
-			if ap.a.ConnectStored() {
-				log.Info("using the pairing this PC already has")
+		switch {
+		case o.console && ap.st.Paired():
+			// The command line's code is used once: a PC with a key ignores it (issue #7).
+			log.Info("this PC is already paired, so the code given with --pair is not used; to pair it again, run cragent --unpair first",
+				"machine", ap.st.Config().Slug)
+		default:
+			if slug, err := ap.pair(o.pair, func() { log.Info("this PC was paired before: choose Replace key or a new name in the hub") }); err != nil {
+				log.Error("pairing failed", "why", pairingMessage(err))
+				if !o.console {
+					fmt.Fprintln(os.Stderr, pairingMessage(err))
+				}
+				// A PC that is already paired stays connected with the key it has (a code on the command
+				// line is used once; a later start with the same line must not leave the PC offline).
+				if ap.a.ConnectStored() {
+					log.Info("using the pairing this PC already has")
+				}
+			} else if o.console {
+				log.Info("paired with the hub; the code is not needed any more", "machine", slug)
+			} else {
+				fmt.Fprintln(os.Stderr, "Paired.")
 			}
-		} else {
-			_ = slug
-			fmt.Fprintln(os.Stderr, "Paired.")
 		}
+	}
+	if o.update && win != nil {
+		go ap.installNewest(context.Background(), win.Println, false)
 	}
 
 	if !o.noTray {
@@ -291,6 +395,9 @@ func run() int {
 			ap.trayUp.Store(true)
 			ap.requestRefresh()
 			ap.noticeModelFiles()
+			if win != nil {
+				go win.keyLoop(consoleKeys(), ap.windowKey)
+			}
 		}()
 		go ap.signalQuit()
 		err := ap.tr.Run(ready)
@@ -300,13 +407,65 @@ func run() int {
 		log.Warn("no tray available; running as a console program", "err", err.Error())
 	}
 	ap.trayUp.Store(true) // console mode: there is no tray to wait for
-	ctx, stopSig := signal.NotifyContext(context.Background(), os.Interrupt)
+	if win != nil {
+		go win.keyLoop(consoleKeys(), ap.windowKey)
+	}
+	ctx, stopSig := interruptContext(context.Background(), os.Interrupt)
 	defer stopSig()
 	select {
 	case <-ctx.Done():
 	case <-ap.quit:
 	}
 	return ap.exitCode()
+}
+
+// saveModeChoice saves the server typed on the command line (--own-server, --managed), as the tray's choice is saved: checked
+// first, so a wrong address or key file changes nothing.
+func saveModeChoice(st *store.Store, o options, log *slog.Logger) error {
+	switch {
+	case o.ownServer != "":
+		addr, err := connector.ParseAddr(o.ownServer)
+		if err != nil {
+			return fmt.Errorf("--own-server: %w", err)
+		}
+		keyFile := o.serverKeyFile
+		if keyFile != "" {
+			if keyFile, err = filepath.Abs(keyFile); err != nil {
+				return fmt.Errorf("--server-key-file: %w", err)
+			}
+			if _, err := connector.ReadKeyFile(keyFile); err != nil {
+				return fmt.Errorf("--server-key-file: %w", err)
+			}
+		}
+		if err := st.Update(func(c *store.Config) { c.ServerAddr, c.ServerKeyFile = addr, keyFile }); err != nil {
+			return fmt.Errorf("the server could not be saved on this PC: %w", err)
+		}
+		log.Info("the host chose their own server on the command line", "server", addr, "server_key", keyFile != "")
+	case o.managedAgain:
+		if st.Config().ServerAddr == "" {
+			return nil
+		}
+		if err := st.Update(func(c *store.Config) { c.ServerAddr, c.ServerKeyFile = "", "" }); err != nil {
+			return fmt.Errorf("the choice could not be saved on this PC: %w", err)
+		}
+		log.Info("the host chose on the command line to let the agent manage models again")
+	}
+	return nil
+}
+
+// interruptContext ends with Ctrl+C (and the other signals given), arriving through os/signal or, in a console the agent
+// joined, through its own console handler (consoleSignals).
+func interruptContext(parent context.Context, sigs ...os.Signal) (context.Context, context.CancelFunc) {
+	ctx, stop := signal.NotifyContext(parent, sigs...)
+	ctx, cancel := context.WithCancel(ctx)
+	go func() {
+		select {
+		case <-consoleSignals():
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	return ctx, func() { cancel(); stop() }
 }
 
 // latestBox holds a string for the tray, set by the daily check.
@@ -353,6 +512,25 @@ func (ap *app) exit(code int) {
 	default:
 	}
 	ap.tr.Close()
+}
+
+// restartForUpdate is the agent's Restart after an installed update: it asks the launcher (or the console program) to start
+// the version the pointer names. While a command from cragent installs the update, it waits for that command's answer.
+func (ap *app) restartForUpdate() {
+	if ap.restartHold.CompareAndSwap(1, 2) {
+		return
+	}
+	ap.exit(layout.ExitRestart)
+}
+
+// newTray is the tray icon, or in a console window the same window without an icon, its notifications printed.
+func (ap *app) newTray() *tray.Tray {
+	if ap.win != nil {
+		return tray.NewHidden(ap.onAction, func(title, text string) {
+			ap.win.Println(title + ": " + strings.ReplaceAll(text, "\n", " "))
+		})
+	}
+	return tray.New(ap.onAction)
 }
 
 func (ap *app) exitCode() int {
@@ -438,9 +616,17 @@ func (ap *app) pollLatest() {
 func latestDelay(jitter int64) time.Duration { return 24*time.Hour + time.Duration(jitter) }
 
 func (ap *app) signalQuit() {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	sigs := []os.Signal{os.Interrupt}
+	if ap.win != nil {
+		sigs = append(sigs, syscall.SIGTERM) // the window is closing: Windows gives its programs a few seconds
+	}
+	ctx, stop := interruptContext(context.Background(), sigs...)
 	defer stop()
 	<-ctx.Done()
+	if ap.win != nil {
+		ap.win.Println("Stopping: the engine stops and this PC goes offline in the hub.")
+		go ap.a.Unload() // at once, beside the shutdown that follows: the engine is what must not be left running
+	}
 	ap.tr.Close()
 }
 
@@ -495,7 +681,7 @@ func osName(sys hw.System) string {
 // start builds everything and connects when this PC is paired.
 func (ap *app) start() error {
 	o, st, log := ap.o, ap.st, ap.log
-	addr, keyFile, fromEnv, err := serverChoice(os.Getenv, st.Config())
+	addr, keyFile, fromEnv, err := serverChoice(o.getenv, st.Config())
 	if err != nil {
 		return err
 	}
@@ -530,7 +716,7 @@ func (ap *app) start() error {
 		memCap = uint64(sys.RAMTotalMB-4096) << 20 // ruling B15: RAM - 4 GiB
 	}
 
-	ap.tr = tray.New(ap.onAction)
+	ap.tr = ap.newTray()
 	var approver models.Approver = models.DenyAll{}
 	switch {
 	case debugBuild && o.approve == "allow":
@@ -538,6 +724,9 @@ func (ap *app) start() error {
 	case debugBuild && o.approve == "deny":
 	case !o.noTray || localControl: // without a tray, the control socket answers on Linux (ruling B86)
 		ap.q = approve.New(ap.tr.Notify, ap.requestRefresh)
+		if ap.win != nil { // asked in the window: the dialog's text and deadline, typed y or N (window.go)
+			ap.win.approvals(ap.q)
+		}
 		approver = ap.q
 	}
 	ap.mm, err = models.New(models.Options{Store: st, Dir: st.ModelsDir(), HF: ap.hf, Log: log, Approver: approver,
@@ -628,7 +817,7 @@ func (ap *app) start() error {
 		}
 		ap.up = up
 		cfg.Updater, cfg.RolledBack, cfg.EngineCheck = up, up.RolledBack, up.VerifyEngine
-		cfg.Restart = func() { ap.exit(layout.ExitRestart) }
+		cfg.Restart = ap.restartForUpdate
 		cfg.EngineDir = layout.EngineDir(ap.root, llamaTag)
 	}
 	cfg.Strata = ap.strataConfig()
@@ -688,7 +877,11 @@ func (ap *app) connectAtStart() {
 		ap.a.Connect(ap.defaultHub, ap.o.key)
 	case ap.o.pair == "":
 		if !ap.a.ConnectStored() && os.Getenv("CR_PAIR_CODE") == "" {
-			ap.log.Info("not paired: choose Pair with the hub in the tray menu, or set CR_PAIR_CODE")
+			if ap.win != nil {
+				ap.log.Info("not paired: run cragent --pair <code> with a code from the hub's Add a machine")
+			} else {
+				ap.log.Info("not paired: choose Pair with the hub in the tray menu, or set CR_PAIR_CODE")
+			}
 		}
 	}
 }
@@ -707,7 +900,7 @@ func (ap *app) startConnector(addr, keyFile string) error {
 	// Only the OS string of the hardware report is sent; the scan itself is not run.
 	sys, _ := hw.QuerySystem(st.Dir())
 	osStr := osName(sys)
-	ap.tr = tray.New(ap.onAction)
+	ap.tr = ap.newTray()
 	cfg := agent.Config{
 		Version: version, LlamaTag: llamaTag, Log: log, Store: st, Connector: srv, Runtime: container.Runtime(),
 		Hardware: func(context.Context) protocol.Hardware { return protocol.Hardware{Pools: []protocol.Pool{}, OS: osStr} },
@@ -738,14 +931,14 @@ func (ap *app) startConnector(addr, keyFile string) error {
 		}
 		ap.up = up
 		cfg.Updater, cfg.RolledBack = up, up.RolledBack
-		cfg.Restart = func() { ap.exit(layout.ExitRestart) }
+		cfg.Restart = ap.restartForUpdate
 	}
 	ap.platformConfig(&cfg)
 	ap.a = agent.New(cfg)
 	ap.aRef.Store(ap.a)
 	ap.run(cfg)
 	log.Info("cragent starting in connector mode", "version", version, "home", st.Dir(), "server", addr, "server_key", keyFile != "",
-		"server_answers", ap.a.ServerAnswers(), "runtime", cfg.Runtime, "set_by", map[bool]string{true: "CR_SERVER", false: "tray"}[ap.ownServerEnv],
+		"server_answers", ap.a.ServerAnswers(), "runtime", cfg.Runtime, "set_by", map[bool]string{true: "CR_SERVER", false: "the saved choice (tray or cragent)"}[ap.ownServerEnv],
 		"paired", st.Paired(), "debug_build", debugBuild)
 	ap.connectAtStart()
 	return nil
@@ -819,7 +1012,11 @@ func (ap *app) requestRefresh() {
 // refreshLoop redraws the tray at most ten times a second.
 func (ap *app) refreshLoop() {
 	for range ap.refresh {
-		ap.tr.Update(ap.trayState())
+		s := ap.trayState()
+		ap.tr.Update(s)
+		if ap.win != nil {
+			ap.win.status(s.Status)
+		}
 		time.Sleep(100 * time.Millisecond)
 	}
 }
@@ -1047,12 +1244,29 @@ func (ap *app) useOwnServer() {
 	if !ui.Confirm(ui.OwnServerText(addr), "Use my server") {
 		return
 	}
-	if err := ap.st.Update(func(c *store.Config) { c.ServerAddr, c.ServerKeyFile = addr, keyFile }); err != nil {
-		ui.Error("The choice could not be saved on this PC.")
+	if err := ap.saveOwnServer(addr, keyFile); err != nil {
+		ui.Error(err.Error())
 		return
 	}
-	ap.log.Info("the host chose their own server", "server", addr, "server_key", keyFile != "")
 	ap.restartForMode()
+}
+
+// saveOwnServer saves the host's own server: the tray's choice and cragent --own-server to a running agent both come here.
+func (ap *app) saveOwnServer(addr, keyFile string) error {
+	if err := ap.st.Update(func(c *store.Config) { c.ServerAddr, c.ServerKeyFile = addr, keyFile }); err != nil {
+		return errors.New("The choice could not be saved on this PC.")
+	}
+	ap.log.Info("the host chose their own server", "server", addr, "server_key", keyFile != "")
+	return nil
+}
+
+// saveManaged saves the host's choice to let the agent manage models again: the tray's and cragent --managed's.
+func (ap *app) saveManaged() error {
+	if err := ap.st.Update(func(c *store.Config) { c.ServerAddr, c.ServerKeyFile = "", "" }); err != nil {
+		return errors.New("The choice could not be saved on this PC.")
+	}
+	ap.log.Info("the host chose to let the agent manage models again")
+	return nil
 }
 
 // useManagedAgain is the host's choice, in the tray, to let the agent manage models again.
@@ -1060,11 +1274,10 @@ func (ap *app) useManagedAgain() {
 	if ap.ownServerEnv || ap.ownServer == "" || !ui.Confirm(ui.ManagedAgainText(ap.ownServer), "Manage models") {
 		return
 	}
-	if err := ap.st.Update(func(c *store.Config) { c.ServerAddr, c.ServerKeyFile = "", "" }); err != nil {
-		ui.Error("The choice could not be saved on this PC.")
+	if err := ap.saveManaged(); err != nil {
+		ui.Error(err.Error())
 		return
 	}
-	ap.log.Info("the host chose to let the agent manage models again")
 	ap.restartForMode()
 }
 
@@ -1202,6 +1415,10 @@ func (ap *app) noticeModelFiles() {
 	}
 	s := ap.mm.Scan()
 	if n := len(s.Found) + len(s.Refused); n > 0 { // a refused file also needs the host: the dialog says why
+		if ap.win != nil {
+			ap.win.Println(strings.Replace(modelFilesNotice(n), "choose Add model files in the tray menu", "run cragent --add-model <file> (cragent models scan lists them)", 1))
+			return
+		}
 		ap.tr.Notify("Model files found", modelFilesNotice(n))
 	}
 }
@@ -1358,10 +1575,11 @@ const maxLogSize = 10 << 20
 
 // logWriter writes each line to the log file and, best effort, to stderr.
 type logWriter struct {
-	mu   sync.Mutex
-	path string
-	f    *os.File
-	size int64
+	mu     sync.Mutex
+	path   string
+	f      *os.File
+	size   int64
+	noEcho bool // nothing to stderr: the console window and the commands print their own words
 }
 
 // newLogWriter opens the log for appending. The agent runs on without a log if that fails.
@@ -1404,8 +1622,17 @@ func (w *logWriter) Write(p []byte) (int, error) {
 			w.size += int64(n)
 		}
 	}
-	os.Stderr.Write(p) // fails silently in a build without a console
+	if !w.noEcho {
+		os.Stderr.Write(p) // fails silently in a build without a console
+	}
 	return len(p), nil
+}
+
+// quiet stops the copy to stderr.
+func (w *logWriter) quiet() {
+	w.mu.Lock()
+	w.noEcho = true
+	w.mu.Unlock()
 }
 
 func (w *logWriter) Close() {

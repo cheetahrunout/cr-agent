@@ -90,3 +90,20 @@ func TestServerKeyFile(t *testing.T) {
 		t.Fatalf("log:\n%s", lb.b.String())
 	}
 }
+
+// A server chosen on the command line wins over CR_SERVER: --own-server is saved and read back, --managed ignores it.
+func TestTypedServerWinsOverTheVariable(t *testing.T) {
+	t.Setenv("CR_SERVER", "10.0.0.9:8080")
+	t.Setenv("CR_SERVER_KEY_FILE", `C:\keys\variable.txt`)
+	if addr, _, _, _ := serverChoice(options{managedAgain: true}.getenv, store.Config{}); addr != "" {
+		t.Fatalf("--managed kept CR_SERVER: %s", addr)
+	}
+	o := options{ownServer: "127.0.0.1:8080", serverKeyFile: `C:\keys\typed.txt`}
+	addr, key, fromEnv, err := serverChoice(o.getenv, store.Config{ServerAddr: "127.0.0.1:8080", ServerKeyFile: `C:\keys\typed.txt`})
+	if err != nil || addr != "127.0.0.1:8080" || key != `C:\keys\typed.txt` || fromEnv {
+		t.Fatalf("--own-server: %s %s %v %v", addr, key, fromEnv, err)
+	}
+	if addr, _, fromEnv, _ := serverChoice(options{}.getenv, store.Config{}); addr != "10.0.0.9:8080" || !fromEnv {
+		t.Fatalf("the variable alone: %s %v", addr, fromEnv)
+	}
+}

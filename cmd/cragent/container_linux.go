@@ -8,7 +8,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -122,17 +121,9 @@ func (ap *app) platformRun() {
 			plat.ic.Loop(context.Background(), ap.requestRefresh)
 		}()
 	}
-	ln, err := local.Listen(ap.st.Dir())
-	if err != nil {
-		ap.log.Error("the control socket cannot be made: cragent commands will not reach this agent", "err", err.Error())
-		return
+	if ap.serveLocal() {
+		ap.log.Info("local commands answer here: docker compose exec agent cragent status", "socket", local.Path(ap.st.Dir()))
 	}
-	go func() {
-		if err := (&local.Server{Handle: ap.handleLocal, Log: ap.log}).Serve(ln); err != nil && !errors.Is(err, context.Canceled) {
-			ap.log.Error("the control socket stopped", "err", err.Error())
-		}
-	}()
-	ap.log.Info("local commands answer here: docker compose exec agent cragent status", "socket", local.Path(ap.st.Dir()))
 	if plat.rt == protocol.RuntimeContainer && ap.ownServer == "" {
 		ap.log.Info("the engine runs in the engine service's container, started by its runner over the socket volume",
 			"runner", filepath.Join(supervisor.SocketDir, runner.RunnerSocketName))

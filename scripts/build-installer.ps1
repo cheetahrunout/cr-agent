@@ -13,8 +13,8 @@
 #                 nothing in the source changes, and the manifest's notes say what it is.
 #
 # Output, under -Out (default build\release\<version>):
-#   stage\                                   the install layout the installer packs
-#   dist\agent-<version>-windows-amd64.zip   entries versions/<version>/cragent.exe, launcher.exe, crbridge.exe
+#   stage\                                   the install layout the installer packs, bin\cragent.exe (the command line) included
+#   dist\agent-<version>-windows-amd64.zip   entries versions/<version>/cragent.exe, launcher.exe, crbridge.exe, bin/cragent.exe
 #   dist\strata-<strata>-windows-amd64.zip    with -StrataDl: Strata's two archives, listed in the manifest as optional
 #   dist\engine-<backend>-<tag>-windows-amd64.zip   entries engine/<tag>/...
 #   dist\CRAgent-Setup-<version>.exe
@@ -49,7 +49,7 @@ $tag = $lock.llama_tag
 $backend = ($lock.backend -replace '[^a-z0-9]', '' -replace '\d$', '')   # cuda-13.5 -> cuda13
 $stage = Join-Path $Out "stage"; $dist = Join-Path $Out "dist"; $tools = Join-Path $Out "tools"
 if (Test-Path $Out) { Remove-Item -Recurse -Force $Out }
-New-Item -ItemType Directory -Force "$stage\versions\$Version", "$stage\engine\$tag", $dist, $tools | Out-Null
+New-Item -ItemType Directory -Force "$stage\versions\$Version\bin", "$stage\bin", "$stage\engine\$tag", $dist, $tools | Out-Null
 
 # 1. Binaries. A release build is reproducible (-trimpath), stripped, and has no console window.
 $env:CGO_ENABLED = "0"; $env:GOOS = "windows"; $env:GOARCH = "amd64"
@@ -62,15 +62,21 @@ if ($DebugBuild) {
 }
 if ($RollbackTest) { $ldAgent += " -X main.sabotage=unhealthy-$Version" }
 $stamp = Join-Path $PSScriptRoot "stamp-version.ps1"
-$stamped = @("cmd\cragent", "cmd\launcher", "cmd\signtool", "cmd\crbridge")
+$stamped = @("cmd\cragent", "cmd\launcher", "cmd\signtool", "cmd\crbridge", "cmd\cli")
 try {
     & $stamp -Dir cmd\cragent -Version $Version -Description "CR Agent" -FileName cragent.exe
     & $stamp -Dir cmd\launcher -Version $Version -Description "CR Agent launcher" -FileName launcher.exe
     & $stamp -Dir cmd\signtool -Version $Version -Description "CR Agent release packing tool" -FileName signtool.exe
     & $stamp -Dir cmd\crbridge -Version $Version -Description "CR Agent bridge to the Strata engine" -FileName crbridge.exe
+    & $stamp -Dir cmd\cli -Version $Version -Description "CR Agent command line" -FileName cragent.exe
     Run $Go ($common + @("-ldflags", $ldAgent, "-o", "$stage\versions\$Version\cragent.exe", "./cmd/cragent"))
     Run $Go ($common + @("-ldflags", $ldLauncher, "-o", "$stage\launcher.exe", "./cmd/launcher"))
     Copy-Item "$stage\launcher.exe" "$stage\versions\$Version\launcher.exe"
+    # The command line (issue #7): a console program, so a terminal waits for it and it has a window. The installer puts it
+    # in <install>\bin, on the user's PATH; the release carries it beside the version, and an update replaces the one in bin.
+    $ldCli = if ($DebugBuild) { "" } else { "-s -w" }
+    Run $Go ($common + @("-ldflags", $ldCli, "-o", "$stage\versions\$Version\bin\cragent.exe", "./cmd/cli"))
+    Copy-Item "$stage\versions\$Version\bin\cragent.exe" "$stage\bin\cragent.exe"
     # The bridge runs inside the engine's sandbox beside Strata's server (ruling B85): a console program, started without a window.
     $ldBridge = if ($DebugBuild) { "" } else { "-s -w" }
     Run $Go ($common + @("-ldflags", $ldBridge, "-o", "$stage\versions\$Version\crbridge.exe", "./cmd/crbridge"))

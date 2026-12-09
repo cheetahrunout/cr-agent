@@ -2,6 +2,16 @@
 
 Add a section here for every release, newest first: scripts\build-release.ps1 refuses a version without one. Its lines also go into the signed release's notes, so write them for the people who use the agent, keep them to plain text, and do not use double quotes.
 
+## 0.2.11
+
+- CR Agent now also runs from a terminal. The installer adds the command cragent to your PATH: typed in Windows Terminal, PowerShell or cmd, it runs the agent in that window instead of the tray, and the PC is online while the window is open. Ctrl+C or closing the window takes it offline cleanly: the engine stops and the hub sees the PC go. The tray agent is unchanged, and the Start menu and the start at sign-in still run it.
+- In the window, single keys do what the tray menu does: s status, p pause, r resume, a downloads waiting for you, h help, q quit. A download from an unknown publisher is asked in the window, with the same text and the same 10-minute deadline as the tray's dialog: y allows it, anything else or no answer denies it.
+- Everything the tray does is also a command: cragent --status, --pair, --unpair, --own-server, --managed, --models, --add-model, --remove-model, --models-dir, --hf-token, --strata on or off, --check-update, --update, --autostart on or off, --pause, --resume, --approvals, --approve, --deny, --stop, --logs, --changelog and --version. cragent --help lists them all with examples. Each also works as a word without dashes, cragent status is cragent --status, and the Docker container takes the same words.
+- For scripts, scheduled tasks and Docker, an option can also be set with a variable of the same meaning, such as CR_SERVER, CR_PAIR_CODE or CR_LOG_LEVEL. An option typed on the command line wins over the variable.
+- One agent runs on a PC at a time. Typed while the tray agent runs, cragent says so and changes nothing, and cragent --stop quits the tray agent. Commands such as cragent --status or --approve reach the agent in the tray through a channel of your own on this PC, which nothing from the hub can reach, and work with no agent running too.
+- cragent --update installs the newest signed release, checked exactly as the tray's Install update checks it, and starts it again in the same window. An agent running in the tray updates there and is online again as before.
+- A PC that updates itself from an earlier version gets the agent's new commands but not the cragent command on its PATH: run this version's installer once for that. Your pairing, models and settings stay.
+
 ## 0.2.10
 
 - Longer conversations through the hub: a request can now be up to 8 MB and 2,000 messages, instead of 256 KB and 200. Clients such as Pi no longer have to shorten a long chat early because the hub refused it as too large. A large request travels to your PC in parts, and the agent checks it as a whole before your engine sees it.

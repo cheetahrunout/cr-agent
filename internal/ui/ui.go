@@ -288,6 +288,23 @@ func (p *Progress) Close() {
 	}
 }
 
+// ApprovalQuestion is the one line the console window asks after ApprovalText (issue #7): y allows, anything else denies.
+func ApprovalQuestion(p models.Prompt) string {
+	what := p.Repo
+	switch len(p.Files) {
+	case 0:
+	case 1:
+		what += " > " + clean(p.Files[0])
+	default:
+		what += fmt.Sprintf(" > %d files", len(p.Files))
+	}
+	why := "unknown publisher"
+	if p.AllowedBefore {
+		why = "a new version of a repo you allowed before"
+	}
+	return "Allow download " + what + " (" + HumanSize(p.SizeBytes) + ", " + why + ")? [y/N]"
+}
+
 // ApprovalLabel is the short form for the tray menu and the notification.
 func ApprovalLabel(p models.Prompt) string { return p.Repo + " (" + HumanSize(p.SizeBytes) + ")" }
 

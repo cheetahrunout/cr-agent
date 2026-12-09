@@ -216,6 +216,10 @@ func (m *Manifest) OptionalFile(name string) (Archive, bool) {
 // AgentPath is the agent binary's path in this release.
 func (m *Manifest) AgentPath() string { return "versions/" + m.Version + "/cragent.exe" }
 
+// ConsolePath is the staged console program's path in this release (bin\cragent.exe, issue #7); a release before 0.2.11
+// has none.
+func (m *Manifest) ConsolePath() string { return "versions/" + m.Version + "/bin/cragent.exe" }
+
 // LauncherPath is the staged launcher's path in this release.
 func (m *Manifest) LauncherPath() string { return "versions/" + m.Version + "/launcher.exe" }
 

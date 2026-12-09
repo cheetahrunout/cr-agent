@@ -6,6 +6,11 @@
 // only: the engine container never mounts the state volume, and no hub frame opens a connection or reaches this code. The
 // server also asks the kernel who connected (SO_PEERCRED) and answers only the agent's own user.
 //
+// On Windows (issue #7) the same requests travel on a named pipe of this PC (pipe_windows.go): its name carries the user's SID
+// and the state folder, its only access entry is that user's, remote clients are refused, a sandboxed engine cannot open it,
+// and each end checks that the other runs as the same user at medium integrity or above. It is how cragent in a terminal
+// reaches the agent in the tray or in another window; nothing from the hub can reach it.
+//
 // One request per connection: a line of JSON, then the answer as lines of JSON (text to print, then the exit code).
 package local
 
@@ -13,19 +18,28 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net"
-	"os"
-	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
-// SocketName is the control socket's name in the state folder.
+// InstanceID is the short id of a state folder that names, on Windows, the mutex an agent holds while it runs and its
+// control pipe: the first 8 bytes of the SHA-256 of the folder's path in lower case, in hex (as agents before 0.2.11 named
+// their mutex, so a newer cragent sees an older agent run).
+func InstanceID(stateDir string) string {
+	sum := sha256.Sum256([]byte(strings.ToLower(stateDir)))
+	return hex.EncodeToString(sum[:8])
+}
+
+// SocketName is the control socket's name in the state folder (Linux).
 const SocketName = "control.sock"
 
 // Bounds of a request.
@@ -57,32 +71,6 @@ type Server struct {
 	Log    *slog.Logger
 	// CheckPeer checks who connected; the default is the kernel's word that it is this process's own user.
 	CheckPeer func(net.Conn) error
-}
-
-// Path is the control socket of a state folder.
-func Path(stateDir string) string { return filepath.Join(stateDir, SocketName) }
-
-// Listen makes the socket: the state folder is made private (0700), a stale socket of that name goes, the new one is 0600.
-func Listen(stateDir string) (net.Listener, error) {
-	if err := os.Chmod(stateDir, 0o700); err != nil {
-		return nil, err
-	}
-	path := Path(stateDir)
-	if fi, err := os.Lstat(path); err == nil {
-		if fi.Mode()&os.ModeSocket == 0 {
-			return nil, fmt.Errorf("%s exists and is not a socket", path)
-		}
-		os.Remove(path)
-	}
-	ln, err := listenPrivate(path)
-	if err != nil {
-		return nil, err
-	}
-	if err := os.Chmod(path, 0o600); err != nil {
-		ln.Close()
-		return nil, err
-	}
-	return ln, nil
 }
 
 // Serve answers until ln is closed.
@@ -130,7 +118,8 @@ func (s *Server) serve(c net.Conn) {
 		return
 	}
 	c.SetReadDeadline(time.Time{})
-	ctx, cancel := context.WithCancel(context.Background())
+	var after []func()
+	ctx, cancel := context.WithCancel(context.WithValue(context.Background(), afterKey{}, &after))
 	defer cancel()
 	// The client's end cancels a long command (a pairing, an import).
 	go func() {
@@ -140,8 +129,19 @@ func (s *Server) serve(c net.Conn) {
 	if !(r.Cmd == "status" && len(r.Args) == 1 && r.Args[0] == "--health") { // the health check runs every 30 s
 		s.Log.Info("local command", "cmd", r.Cmd, "args", len(r.Args)) // never the input
 	}
-	code := s.Handle(ctx, r, func(line string) { writeAnswer(c, answer{Out: &line}) })
+	var mu sync.Mutex // a handler may print from more than one goroutine
+	code := s.Handle(ctx, r, func(line string) {
+		mu.Lock()
+		defer mu.Unlock()
+		writeAnswer(c, answer{Out: &line})
+	})
+	mu.Lock()
 	writeAnswer(c, answer{Exit: &code})
+	mu.Unlock()
+	c.Close()
+	for _, fn := range after {
+		fn()
+	}
 }
 
 // ReadRequest reads one request line: bounded, strict JSON, a command name of lowercase letters and dashes.
@@ -182,12 +182,27 @@ func writeAnswer(c net.Conn, a answer) {
 
 func ptr[T any](v T) *T { return &v }
 
+// ErrNoAgent is Call's error when no agent answers: none runs for this state folder, or one that has no control channel.
+var ErrNoAgent = errors.New("no agent answers")
+
+// afterKey carries the functions a handler asked to run once its answer is written.
+type afterKey struct{}
+
+// AfterReply runs fn once the answer to this request is written and the connection closed: a handler that ends the agent
+// (stop, an update's restart) says so first, so the person who asked reads it.
+func AfterReply(ctx context.Context, fn func()) {
+	if p, ok := ctx.Value(afterKey{}).(*[]func()); ok {
+		*p = append(*p, fn)
+		return
+	}
+	fn()
+}
+
 // Call sends one request to the agent's control socket and copies its text to w. It returns the command's exit code.
 func Call(ctx context.Context, stateDir string, r Request, w io.Writer) (int, error) {
-	var d net.Dialer
-	c, err := d.DialContext(ctx, "unix", Path(stateDir))
+	c, err := dial(ctx, stateDir)
 	if err != nil {
-		return 0, fmt.Errorf("no agent answers on %s: is the agent running in this container? (%w)", Path(stateDir), err)
+		return 0, fmt.Errorf("%w: %v", ErrNoAgent, err)
 	}
 	defer c.Close()
 	go func() {

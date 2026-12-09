@@ -16,8 +16,8 @@ func TestStrataVariableIsDebugOnly(t *testing.T) {
 	if got := releaseRefusesStrataVariable(set); got == debugBuild {
 		t.Fatalf("debug build %v, refused %v", debugBuild, got)
 	}
-	if set := debugOnlyFlags(options{approve: "ask", strata: `C:\x`}); len(set) != 1 || set[0] != "--strata" {
-		t.Fatalf("--strata is not a debug-only flag: %v", set)
+	if set := debugOnlyFlags(options{approve: "ask", strata: `C:\x`}); len(set) != 1 || set[0] != "--strata-dir" {
+		t.Fatalf("--strata-dir is not a debug-only flag: %v", set)
 	}
 }
 

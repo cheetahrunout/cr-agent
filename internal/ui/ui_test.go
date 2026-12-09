@@ -116,3 +116,19 @@ func TestLongNamesStayApart(t *testing.T) {
 		}
 	}
 }
+
+// The console window's one-line question (issue #7): repo, file, size and why it is asked, default No.
+func TestApprovalQuestion(t *testing.T) {
+	p := models.Prompt{Repo: "owner/repo", Files: []string{"file.gguf"}, SizeBytes: 9 << 30}
+	if got := ApprovalQuestion(p); got != "Allow download owner/repo > file.gguf (9.0 GB, unknown publisher)? [y/N]" {
+		t.Fatal(got)
+	}
+	p.Files, p.AllowedBefore = []string{"a-00001-of-00002.gguf", "a-00002-of-00002.gguf"}, true
+	if got := ApprovalQuestion(p); got != "Allow download owner/repo > 2 files (9.0 GB, a new version of a repo you allowed before)? [y/N]" {
+		t.Fatal(got)
+	}
+	p.Files = []string{"evil‮gguf.exe"} // a right-to-left mark cannot make one name read as another
+	if got := ApprovalQuestion(p); strings.ContainsRune(got, '‮') {
+		t.Fatal(got)
+	}
+}

@@ -138,7 +138,7 @@ func TestDebugOnlyFlags(t *testing.T) {
 		"--no-mem-cap":   {approve: "ask", noMemCap: true},
 		"--hf-base":      {approve: "ask", hfBase: "x"},
 		"--release-base": {approve: "ask", releaseBase: "x"},
-		"--approve":      {approve: "allow"},
+		"--approve-mode": {approve: "allow"},
 	} {
 		if set := debugOnlyFlags(o); len(set) != 1 || set[0] != name {
 			t.Errorf("%s: %v", name, set)

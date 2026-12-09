@@ -609,6 +609,9 @@ func (u *Updater) update(ctx context.Context, version string, progress Progress,
 	if err := u.replaceLauncher(m); err != nil {
 		return failf("the launcher could not be replaced: %v", err)
 	}
+	if err := u.replaceConsole(m); err != nil { // the terminal's cragent; the tray and the update do not depend on it
+		u.log.Warn("the console program in bin could not be replaced; the one there stays", "err", err.Error())
+	}
 	// The download took a while: a MarkHealthy may have committed meanwhile. Read the state again
 	// just before writing it, under the lock, and judge the release against what is there now.
 	u.mu.Lock()
@@ -875,16 +878,48 @@ func (u *Updater) removeExtras(m *release.Manifest) error {
 // asideName is where the running launcher.exe moves to. Usually launcher.old, but after an earlier launcher update
 // with no launcher restart since, launcher.old is the program still running: Windows refuses to delete it or to
 // rename anything onto it, so the next free launcher.old.N is used. The launcher removes them all when it starts.
-func asideName(root string) string {
-	old := filepath.Join(root, "launcher.old")
+func asideName(root string) string { return asideIn(root, "launcher.old") }
+
+// asideIn is the first free name of base, base.1, base.2 ... in dir, removing those it can (no longer running).
+func asideIn(dir, base string) string {
+	old := filepath.Join(dir, base)
 	os.Remove(old)
 	for n := 1; ; n++ {
 		if _, err := os.Lstat(old); os.IsNotExist(err) {
 			return old
 		}
-		old = filepath.Join(root, fmt.Sprintf("launcher.old.%d", n))
+		old = filepath.Join(dir, fmt.Sprintf("%s.%d", base, n))
 		os.Remove(old)
 	}
+}
+
+// replaceConsole puts a changed console program in bin, as replaceLauncher does the launcher: the running one (a window
+// may be running it) moves aside to cragent.old, which it removes at its next start. Only an install that has a bin folder
+// gets one: the installer makes it and puts it on the user's PATH.
+func (u *Updater) replaceConsole(m *release.Manifest) error {
+	f, ok := m.File(m.ConsolePath())
+	live := layout.ConsoleExe(u.cfg.Root)
+	if st, err := os.Stat(filepath.Dir(live)); !ok || err != nil || !st.IsDir() {
+		return nil
+	}
+	if sum, _, err := hashFile(live); err == nil && sum == f.SHA256 {
+		return nil
+	}
+	b, err := os.ReadFile(layout.StagedConsole(u.cfg.Root, m.Version))
+	if err != nil {
+		return err
+	}
+	old := asideIn(filepath.Dir(live), "cragent.old")
+	if _, err := os.Stat(live); err == nil {
+		if err := os.Rename(live, old); err != nil {
+			return err
+		}
+	}
+	if err := os.WriteFile(live, b, 0o755); err != nil {
+		os.Rename(old, live) // put the old one back
+		return err
+	}
+	return nil
 }
 
 func (u *Updater) replaceLauncher(m *release.Manifest) error {

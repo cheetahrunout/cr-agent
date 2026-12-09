@@ -40,6 +40,9 @@ func New(notify func(title, text string), changed func()) *Queue {
 
 // Ask implements models.Approver. It blocks until the host answers or ctx ends.
 func (q *Queue) Ask(ctx context.Context, p models.Prompt) bool {
+	// A dialog open for this ask closes when it is answered elsewhere (cragent --approve in a terminal) as at the deadline.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	a := &ask{id: p.ModelID, prompt: p, ctx: ctx, decided: make(chan bool, 1)}
 	q.mu.Lock()
 	q.pending = append(q.pending, a)

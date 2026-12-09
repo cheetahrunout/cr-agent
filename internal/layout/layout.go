@@ -2,6 +2,7 @@
 // launcher and the agent:
 //
 //	<root>\launcher.exe               stable; starts the version current.json names
+//	<root>\bin\cragent.exe            the console program on the user's PATH (issue #7); starts the same version in a terminal
 //	<root>\current.json               {version, previous, pending_since}, replaced atomically
 //	<root>\versions\<version>\        cragent.exe, launcher.exe (staged), manifest.json, manifest.json.minisig
 //	<root>\engine\<llama tag>\        llama-server.exe and its DLLs
@@ -47,6 +48,15 @@ func VersionDir(root, v string) string { return filepath.Join(root, "versions", 
 
 // AgentExe is the agent binary of a version.
 func AgentExe(root, v string) string { return filepath.Join(root, "versions", v, "cragent.exe") }
+
+// ConsoleExe is the console program on the user's PATH (issue #7): cragent typed in a terminal. Only an install made by an
+// installer that has it holds a bin folder.
+func ConsoleExe(root string) string { return filepath.Join(root, "bin", "cragent.exe") }
+
+// StagedConsole is the console program a release ships, before it replaces the one in bin.
+func StagedConsole(root, v string) string {
+	return filepath.Join(root, "versions", v, "bin", "cragent.exe")
+}
 
 // StagedLauncher is the launcher a release ships, before it replaces the running one.
 func StagedLauncher(root, v string) string { return filepath.Join(root, "versions", v, "launcher.exe") }

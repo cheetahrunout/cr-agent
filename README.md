@@ -6,6 +6,8 @@ ever connects in to the PC.
 
 - `protocol/`: the link protocol (JSON schema and golden frames), pinned by the hub as a submodule.
 - `cmd/cragent/`: the agent. `cmd/launcher/`: the stable launcher that starts the current version and rolls back an unhealthy one.
+- `cmd/cli/`: `cragent` on the command line (`bin\cragent.exe`, on the user's PATH): runs the agent in a terminal's window instead
+  of the tray, and every option of the tray as a command. The options, on Windows and in Docker: `docs/cli.md`.
 - `cmd/signtool/`: the offline release signing tool (passphrase-derived Ed25519 key, minisign format).
 - `internal/`: link, supervisor, downloader, inspect, updater, tray, store.
 

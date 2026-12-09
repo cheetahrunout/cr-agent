@@ -3,19 +3,17 @@
 package main
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
-	"strings"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/cheetahrunout/cr-agent/internal/local"
 )
 
 // singleInstance takes a named mutex for the home folder, so two agents never share one store, one
-// model folder and one machine key. running is true when another agent holds it.
+// model folder and one machine key. running is true when another agent holds it: in the tray or in a window.
 func singleInstance(home string) (release func(), running bool) {
-	sum := sha256.Sum256([]byte(strings.ToLower(home)))
-	name, err := windows.UTF16PtrFromString(`Local\CRAgent-` + hex.EncodeToString(sum[:8]))
+	name, err := windows.UTF16PtrFromString(local.MutexName(home))
 	if err != nil {
 		return func() {}, false
 	}

@@ -6,13 +6,13 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	goruntime "runtime"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/cheetahrunout/cr-agent/internal/agent"
 	"github.com/cheetahrunout/cr-agent/internal/approve"
+	"github.com/cheetahrunout/cr-agent/internal/cli"
 	"github.com/cheetahrunout/cr-agent/internal/gguf/gguftest"
 	"github.com/cheetahrunout/cr-agent/internal/local"
 	"github.com/cheetahrunout/cr-agent/internal/models"
@@ -113,6 +113,50 @@ func TestLocalModels(t *testing.T) {
 	}
 }
 
+// cragent --models, --add-model (a file or a folder, only in the model folder) and --remove-model (a file the host added is
+// forgotten and stays).
+func TestModelCommands(t *testing.T) {
+	ap := localApp(t)
+	dir := ap.mm.Dir()
+	os.MkdirAll(filepath.Join(dir, "sub"), 0o755)
+	os.WriteFile(filepath.Join(dir, "tiny-model.gguf"), gguftest.Build(gguftest.Default()), 0o644)
+	os.WriteFile(filepath.Join(dir, "sub", "other-model.gguf"), gguftest.Build(gguftest.Default()), 0o644)
+	outside := filepath.Join(t.TempDir(), "elsewhere.gguf")
+	os.WriteFile(outside, gguftest.Build(gguftest.Default()), 0o644)
+	if code, out := do(ap, "add-model", outside); code != 1 || !strings.Contains(out, "only files in its model folder") {
+		t.Fatalf("outside: %d %s", code, out)
+	}
+	if code, out := do(ap, "add-model", "nothing-here.gguf"); code != 1 || !strings.Contains(out, "Nothing to add") {
+		t.Fatalf("missing: %d %s", code, out)
+	}
+	if code, out := do(ap, "add-model", filepath.Join(dir, "tiny-model.gguf")); code != 0 || !strings.Contains(out, "Added") {
+		t.Fatalf("a file: %d %s", code, out)
+	}
+	if code, out := do(ap, "add-model", filepath.Join(dir, "sub")); code != 0 || !strings.Contains(out, "Added") {
+		t.Fatalf("a folder: %d %s", code, out)
+	}
+	if code, out := do(ap, "add-model", "tiny-model.gguf"); code != 0 || !strings.Contains(out, "already added") {
+		t.Fatalf("again: %d %s", code, out)
+	}
+	code, out := do(ap, "models")
+	if code != 0 || strings.Count(out, "added by you") != 2 || !strings.Contains(out, "ready") {
+		t.Fatalf("list: %d %s", code, out)
+	}
+	id := ap.mm.Models()[0].ModelID
+	if code, out := do(ap, "remove-model", id); code != 0 || !strings.Contains(out, "Its file stays") {
+		t.Fatalf("remove: %d %s", code, out)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "tiny-model.gguf")); err != nil {
+		t.Fatal("a file the host added was deleted")
+	}
+	if code, _ := do(ap, "remove-model", id); code != 1 {
+		t.Fatal("a model removed twice")
+	}
+	if len(ap.mm.Models()) != 1 {
+		t.Fatalf("models %+v", ap.mm.Models())
+	}
+}
+
 // The approval of an unknown publisher's download, answered on the command line: the dialog's text, the deadline, once.
 func TestLocalApprovals(t *testing.T) {
 	ap := localApp(t)
@@ -155,31 +199,111 @@ func TestLocalApprovals(t *testing.T) {
 	}
 }
 
-func TestSubcommandsOnlyOffWindows(t *testing.T) {
-	saved := os.Args
-	defer func() { os.Args = saved }()
-	os.Args = []string{"cragent", "run", "--no-tray"}
-	if _, handled := subcommand(os.Args[1:]); handled {
-		t.Fatal("run was taken for a local command")
-	}
-	_, statusHandled := subcommand([]string{"--no-tray"})
-	if statusHandled {
-		t.Fatal("a flag was taken for a local command")
-	}
-	if goruntime.GOOS == "windows" {
-		// The agent's command line on Windows is unchanged: nothing is a subcommand, and "run" stays where it was.
-		if len(os.Args) != 3 {
-			t.Fatalf("args changed on Windows: %v", os.Args)
+// The command lines the image and the launcher start the agent with still start it, with the same flags; a word that is no
+// command does not start a second agent.
+func TestStartCommandLines(t *testing.T) {
+	for _, c := range []struct {
+		args  []string
+		check func(options) bool
+	}{
+		{[]string{"run", "--no-tray", "--models-dir", "/models"}, func(o options) bool { return o.noTray && o.modelsDir == "/models" }},
+		{[]string{"--home", `C:\cr`}, func(o options) bool { return o.home == `C:\cr` && !o.noTray && !o.console }},
+		{[]string{"--home", `C:\cr`, "--console", "pair", "K7M2-9QWD-X3"}, func(o options) bool { return o.console && o.pair == "K7M2-9QWD-X3" }},
+		{[]string{"--console", "--own-server", "127.0.0.1:8080", "--log-level", "debug"}, func(o options) bool {
+			return o.ownServer == "127.0.0.1:8080" && o.verbose && o.getenv("CR_SERVER") == ""
+		}},
+		{[]string{"-v", "--approve-mode", "allow", "--strata-dir", "x"}, func(o options) bool { return o.verbose && o.approve == "allow" && o.strata == "x" }},
+	} {
+		inv, err := cli.Parse(c.args, os.Getenv)
+		if err != nil || inv.Cmd != "" {
+			t.Fatalf("%v: %+v %v", c.args, inv, err)
 		}
-		if _, h := subcommand([]string{"status"}); h {
-			t.Fatal("status taken as a subcommand on Windows")
+		o, err := parseFlags(inv)
+		if err != nil || !c.check(o) {
+			t.Fatalf("%v: %+v %v", c.args, o, err)
 		}
-		return
 	}
-	if code, h := subcommand([]string{"nonsense"}); !h || code != 2 {
+	if _, err := cli.Parse([]string{"nonsense"}, nil); err == nil {
 		t.Fatal("an unknown word would start a second agent")
 	}
-	if len(os.Args) != 2 || os.Args[1] != "--no-tray" {
-		t.Fatalf("run not removed: %v", os.Args)
+	// The image's health check is a command, not a run.
+	if inv, err := cli.Parse([]string{"status", "--health"}, nil); err != nil || inv.Cmd != "status" || len(inv.Args) != 1 {
+		t.Fatalf("health: %+v %v", inv, err)
+	}
+}
+
+// CR_LOG_LEVEL sets the level, a typed --log-level wins over it, and a value the table does not know stops the start.
+func TestLogLevelVariable(t *testing.T) {
+	t.Setenv("CR_LOG_LEVEL", "debug")
+	inv, _ := cli.Parse(nil, os.Getenv)
+	if o, err := parseFlags(inv); err != nil || !o.verbose {
+		t.Fatalf("variable: %+v %v", o, err)
+	}
+	inv, _ = cli.Parse([]string{"--log-level", "info"}, os.Getenv)
+	if o, err := parseFlags(inv); err != nil || o.verbose {
+		t.Fatalf("typed wins: %+v %v", o, err)
+	}
+	t.Setenv("CR_LOG_LEVEL", "loud")
+	inv, _ = cli.Parse(nil, os.Getenv)
+	if _, err := parseFlags(inv); err == nil {
+		t.Fatal("CR_LOG_LEVEL=loud accepted")
+	}
+}
+
+// Every command of the table that reaches an agent is one the agent answers: the table and the handler cannot drift apart.
+func TestEveryCommandIsAnswered(t *testing.T) {
+	ap := localApp(t)
+	for _, o := range cli.Table {
+		if o.Then != cli.Exits {
+			continue
+		}
+		switch o.Name {
+		case "help", "version", "changelog", "logs", "autostart": // answered before any agent is asked (command)
+			continue
+		case "stop": // would end the test's agent after the reply; answered below without a running agent
+			continue
+		}
+		args := []string{}
+		if o.Arg != "" && !o.OptArg {
+			args = append(args, "x")
+		}
+		if len(o.Values) > 0 {
+			args = []string{o.Values[len(o.Values)-1]}
+		}
+		code, out := do(ap, o.Name, args...)
+		if strings.Contains(out, "unknown command") {
+			t.Errorf("%s: %d %s", o.Name, code, out)
+		}
+	}
+}
+
+// With no agent running (Windows), the commands that need none are answered from the store; the rest say none runs.
+func TestCommandsWithoutAnAgent(t *testing.T) {
+	ap := localApp(t)
+	ap.a.Shutdown()
+	ap.a = nil
+	if code, out := do(ap, "status"); code != 0 || !strings.Contains(out, "Status: not running") || !strings.Contains(out, "Not paired") {
+		t.Fatalf("status: %d %s", code, out)
+	}
+	if code, out := do(ap, "pause"); code != 0 || !ap.st.Config().LocalPause || !strings.Contains(out, "starts paused") {
+		t.Fatalf("pause: %d %s", code, out)
+	}
+	if code, _ := do(ap, "resume"); code != 0 || ap.st.Config().LocalPause {
+		t.Fatal("resume")
+	}
+	if code, out := do(ap, "approvals"); code != 0 || !strings.Contains(out, "not running") {
+		t.Fatalf("approvals: %d %s", code, out)
+	}
+	if code, _ := do(ap, "approve", "x"); code != 1 {
+		t.Fatal("approve with no agent")
+	}
+	if code, out := do(ap, "stop"); code != 0 || !strings.Contains(out, "not running") {
+		t.Fatalf("stop: %d %s", code, out)
+	}
+	if code, out := do(ap, "unpair"); code != 0 || !strings.Contains(out, "Unpaired") {
+		t.Fatalf("unpair: %d %s", code, out)
+	}
+	if code, out := do(ap, "models"); code != 0 || !strings.Contains(out, "No models") {
+		t.Fatalf("models: %d %s", code, out)
 	}
 }

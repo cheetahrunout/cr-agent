@@ -107,6 +107,9 @@ type Options struct {
 	Started func(p Prompt)
 	// OnChange is called when a job or model changed; models is false for a pure progress tick.
 	OnChange func(models bool)
+	// NoResume leaves downloads that were running as they are: a command typed while no agent runs (cragent --models,
+	// --add-model) reads and changes the index without starting anything.
+	NoResume bool
 
 	ApprovalTimeout time.Duration                                     // 10 min
 	ProgressEvery   time.Duration                                     // 1 s
@@ -246,6 +249,9 @@ func (m *Manager) open(dir string) error {
 		}
 	}
 	m.mu.Unlock()
+	if m.o.NoResume {
+		return nil
+	}
 	for _, e := range restart {
 		m.start(e, nil)
 	}

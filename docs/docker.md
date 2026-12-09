@@ -115,7 +115,9 @@ stays as Docker set it, which no exec can use after `no_new_privs`). The engine'
 
 ## Approvals and everything the tray does
 
-There is no tray in a container. What the tray asks you on Windows, you answer with a command run in the agent's container:
+There is no tray in a container. What the tray asks you on Windows, you answer with a command run in the agent's container.
+The words are the same as on Windows (`docs/cli.md`), with or without dashes: `cragent status` is `cragent --status`, and
+`cragent --help` lists them all:
 
 ```sh
 docker compose exec agent cragent status            # what the agent is doing, the image it runs, and any newer image

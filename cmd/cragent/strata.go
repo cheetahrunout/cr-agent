@@ -113,28 +113,46 @@ func (ap *app) toggleStrata() {
 		return
 	}
 	if on {
-		if ap.a.LoadedEngine() == protocol.EngineStrata {
-			ap.a.Unload()
+		if err := ap.strataOff(); err != nil {
+			ui.Error(err.Error())
 		}
-		if err := ap.st.Update(func(c *store.Config) { c.Strata = false }); err != nil {
-			ui.Error("The choice could not be saved on this PC.")
-			return
-		}
-		if ap.up != nil {
-			if err := ap.up.RemoveStrata(); err != nil {
-				ap.log.Warn("Strata's files could not all be removed", "err", err.Error())
-			}
-		}
-		ap.log.Info("the host turned Strata off")
-		ap.a.ModelsChanged(false)
 		return
 	}
-	if err := ap.st.Update(func(c *store.Config) { c.Strata = true }); err != nil {
-		ui.Error("The choice could not be saved on this PC.")
+	if err := ap.strataOn(); err != nil {
+		ui.Error(err.Error())
 		return
+	}
+	go ap.installStrata(true)
+}
+
+// strataOff turns Strata off and removes its files: the tray's click and cragent --strata off both come here. Without a
+// running agent (a command typed while none runs) there is no engine to unload.
+func (ap *app) strataOff() error {
+	if ap.a != nil && ap.a.LoadedEngine() == protocol.EngineStrata {
+		ap.a.Unload()
+	}
+	if err := ap.st.Update(func(c *store.Config) { c.Strata = false }); err != nil {
+		return errors.New("The choice could not be saved on this PC.")
+	}
+	if ap.up != nil {
+		if err := ap.up.RemoveStrata(); err != nil {
+			ap.log.Warn("Strata's files could not all be removed", "err", err.Error())
+		}
+	}
+	ap.log.Info("the host turned Strata off")
+	if ap.a != nil {
+		ap.a.ModelsChanged(false)
+	}
+	return nil
+}
+
+// strataOn saves the host's choice; the caller fetches Strata (installStrata), or the agent does at its next start.
+func (ap *app) strataOn() error {
+	if err := ap.st.Update(func(c *store.Config) { c.Strata = true }); err != nil {
+		return errors.New("The choice could not be saved on this PC.")
 	}
 	ap.log.Info("the host turned Strata on")
-	go ap.installStrata(true)
+	return nil
 }
 
 // installStrata fetches Strata from the running release when the host has it on and it is not there yet. tell says whether

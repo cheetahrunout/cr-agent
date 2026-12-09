@@ -2,7 +2,9 @@
 ;
 ; Per user, no admin. Installs into %LOCALAPPDATA%\cr-agent, or a folder the host chooses at the first install:
 ;   launcher.exe                 the stable launcher (Start menu and autostart point at it)
-;   current.json                 {"version": "<this version>"}, written after the files are in place
+;   bin\cragent.exe              the command line (issue #7): a console program on the user's PATH (HKCU, no admin), which
+;                                starts the same current version in a terminal's window; PATH loses it again at uninstall
+;   current.json                {"version": "<this version>"}, written after the files are in place
 ;   versions\<version>\          cragent.exe, the launcher and the Strata bridge this release ships
 ;   engine\<llama tag>\          llama-server.exe and its DLLs, as in the official llama.cpp zips
 ;   strata\<strata version>\     not installed here: the agent fetches it from its own signed release when the host turns Strata on
@@ -44,6 +46,8 @@ WizardStyle=modern
 OutputDir={#OutDir}
 CloseApplications=no
 RestartApplications=no
+; The user's PATH gains <app>\bin: terminals opened after the install find cragent without signing out.
+ChangesEnvironment=yes
 UninstallDisplayName=CR Agent
 #ifdef Scratch
 OutputBaseFilename=CRAgent-Setup-{#AppVersion}-scratch
@@ -67,6 +71,7 @@ Name: "autostart"; Description: "Start CR Agent when I sign in to Windows"; Grou
 
 [Files]
 Source: "{#Stage}\launcher.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#Stage}\bin\cragent.exe"; DestDir: "{app}\bin"; Flags: ignoreversion
 Source: "{#Stage}\versions\{#AppVersion}\*"; DestDir: "{app}\versions\{#AppVersion}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#Stage}\engine\{#LlamaTag}\*"; DestDir: "{app}\engine\{#LlamaTag}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
@@ -84,6 +89,7 @@ Filename: "{app}\launcher.exe"; Description: "Start CR Agent now"; WorkingDir: "
 
 [UninstallDelete]
 ; Everything the agent wrote, except the model folder: models are large and the host's own.
+Type: filesandordirs; Name: "{app}\bin"
 Type: filesandordirs; Name: "{app}\versions"
 Type: filesandordirs; Name: "{app}\engine"
 Type: filesandordirs; Name: "{app}\strata"
@@ -103,7 +109,8 @@ const
   WM_CLOSE = $0010;
 
 // The agent's tray window closes the agent the way its Quit item does; the launcher ends with it.
-// Nothing is killed by name: only this product's own window class is asked to close.
+// Nothing is killed by name: only this product's own window class is asked to close. An agent running in a terminal's
+// window (cragent) has the same window class without an icon, so it closes the same way, and bin\cragent.exe ends with it.
 procedure CloseRunningAgent;
 var
   Wnd: HWND;
@@ -284,11 +291,80 @@ begin
     Result := 'The permissions of this folder could not be set, so CR Agent was not installed. Choose another folder.';
 end;
 
+#ifndef Scratch
+// The user's own PATH (HKCU\Environment, no admin) holds <app>\bin once, so cragent is found in a terminal.
+function SamePathEntry(Entry, Dir: String): Boolean;
+begin
+  Result := CompareText(RemoveBackslash(Trim(Entry)), RemoveBackslash(Dir)) = 0;
+end;
+
+// PathWithout is Path without the entry Dir, its other entries as they were (a %VARIABLE% stays one).
+function PathWithout(Path, Dir: String; var Found: Boolean): String;
+var
+  Entry: String;
+  P: Integer;
+begin
+  Result := '';
+  Found := False;
+  Path := Path + ';';
+  while Path <> '' do
+  begin
+    P := Pos(';', Path);
+    Entry := Copy(Path, 1, P - 1);
+    Delete(Path, 1, P);
+    if SamePathEntry(Entry, Dir) then
+      Found := True
+    else if Trim(Entry) <> '' then
+    begin
+      if Result <> '' then
+        Result := Result + ';';
+      Result := Result + Entry;
+    end;
+  end;
+end;
+
+procedure AddToPath(Dir: String);
+var
+  Path: String;
+  Found: Boolean;
+begin
+  if not RegQueryStringValue(HKCU, 'Environment', 'Path', Path) then
+    Path := '';
+  PathWithout(Path, Dir, Found);
+  if Found then
+    Exit;
+  if (Path <> '') and (Copy(Path, Length(Path), 1) <> ';') then
+    Path := Path + ';';
+  RegWriteExpandStringValue(HKCU, 'Environment', 'Path', Path + Dir);
+end;
+
+procedure RemoveFromPath(Dir: String);
+var
+  Path, Kept: String;
+  Found: Boolean;
+begin
+  if not RegQueryStringValue(HKCU, 'Environment', 'Path', Path) then
+    Exit;
+  Kept := PathWithout(Path, Dir, Found);
+  if not Found then
+    Exit;
+  if Kept = '' then
+    RegDeleteValue(HKCU, 'Environment', 'Path')
+  else
+    RegWriteExpandStringValue(HKCU, 'Environment', 'Path', Kept);
+end;
+#endif
+
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   // The pointer is written last: the launcher never sees a version whose files are not all there.
   if CurStep = ssPostInstall then
+  begin
     SaveStringToFile(ExpandConstant('{app}\current.json'), '{"version":"{#AppVersion}"}' + #13#10, False);
+#ifndef Scratch
+    AddToPath(ExpandConstant('{app}\bin'));
+#endif
+  end;
 end;
 
 function InitializeUninstall(): Boolean;
@@ -298,3 +374,15 @@ begin
 #endif
   Result := True;
 end;
+
+#ifndef Scratch
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usUninstall then
+  begin
+    RemoveFromPath(ExpandConstant('{app}\bin'));
+    // cragent --autostart on writes the same value as the installer's option: it goes whichever wrote it.
+    RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'CRAgent');
+  end;
+end;
+#endif

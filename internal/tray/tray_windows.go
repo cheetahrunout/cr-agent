@@ -125,6 +125,10 @@ type iconInfo struct {
 // Close may be called from any goroutine.
 type Tray struct {
 	onAction func(Action, string)
+	// hidden is the agent in a console window (issue #7): the same window, so Quit, the installer's close and the update's
+	// restart work as in the tray, but no icon, and notifications go to notify instead of the shell.
+	hidden bool
+	notify func(title, text string)
 
 	mu      sync.Mutex
 	state   State
@@ -147,6 +151,14 @@ var (
 // New makes a tray. onAction is called on its own goroutine for every choice the host makes.
 func New(onAction func(Action, string)) *Tray {
 	return &Tray{onAction: onAction, icons: map[status.Icon]windows.Handle{}, shown: -1}
+}
+
+// NewHidden makes a tray without an icon, for the agent in a console window: its notifications go to notify. Its window has
+// the tray's class, so whatever closes the tray agent (the installer, an update) closes this one the same way.
+func NewHidden(onAction func(Action, string), notify func(title, text string)) *Tray {
+	t := New(onAction)
+	t.hidden, t.notify = true, notify
+	return t
 }
 
 // Run shows the icon and runs the message loop until Close. ready, when not nil, is closed once the
@@ -246,6 +258,12 @@ func (t *Tray) Update(s State) {
 // Notify shows a Windows notification without buttons. A click on it comes back as ActNotification.
 // An empty text removes a notification that is still showing.
 func (t *Tray) Notify(title, text string) {
+	if t.hidden {
+		if title != "" && t.notify != nil {
+			t.notify(title, text)
+		}
+		return
+	}
 	t.mu.Lock()
 	t.note = [2]string{title, text}
 	t.mu.Unlock()
@@ -336,6 +354,9 @@ func (t *Tray) icon(kind status.Icon) windows.Handle {
 
 // refresh adds the icon or updates its picture and tooltip. It runs on the window's thread.
 func (t *Tray) refresh() error {
+	if t.hidden {
+		return nil
+	}
 	nid := t.nid()
 	t.mu.Lock()
 	s, added := t.state, t.added

@@ -108,10 +108,14 @@ func (ap *app) platformRun() {
 			ap.log.Info("the image record check found nothing usable", "err", err.Error())
 		}
 		cancel()
-		if h := plat.ic.Hello(); h != nil {
-			ap.log.Info("image", "digest", h.Digest, "verified", h.Verified, "version", h.Version)
+		if s := plat.ic.Status(); s.Verified {
+			ap.log.Info("a signed image: its programs match the signed record of version "+s.Own.Version, "digest", s.Own.Digest)
+			if s.Digest != "" && s.Digest != s.Own.Digest {
+				ap.log.Warn("CR_IMAGE_DIGEST names another digest than the signed record of this image; it is not needed and can be left out",
+					"compose_names", s.Digest, "record_names", s.Own.Digest)
+			}
 		} else {
-			ap.log.Warn("CR_IMAGE_DIGEST is not set: the hub is not told which image runs, and cragent status cannot say whether it is a signed one")
+			ap.log.Warn("not a signed image: "+s.Why, "version", version)
 		}
 		go func() {
 			time.Sleep(24*time.Hour + time.Duration(rand.Int64N(int64(time.Hour))))
@@ -145,18 +149,18 @@ func (ap *app) imageLines() []string {
 	}
 	s := plat.ic.Status()
 	var out []string
-	switch {
-	case s.Digest == "":
-		out = append(out, "Image: no digest given. Set CR_IMAGE_DIGEST in the .env beside compose.yaml to the digest the image is pinned by.")
-	case s.Verified:
-		out = append(out, "Image: "+s.Digest+", verified: the signed record of version "+s.Own.Version+" names it.")
-	default:
-		out = append(out, "Image: "+s.Digest+", NOT verified: no signed record of version "+version+" names this digest.")
+	if s.Verified {
+		out = append(out, "Image: a signed image. Its programs match the signed record of version "+s.Own.Version+", which names "+s.Own.Digest+".")
+		if s.Digest != "" && s.Digest != s.Own.Digest {
+			out = append(out, "CR_IMAGE_DIGEST names "+s.Digest+", another digest; it is not needed and can be left out.")
+		}
+	} else {
+		out = append(out, "Image: NOT a signed image of version "+version+": "+s.Why+".")
 	}
 	if s.Newer {
 		out = append(out, "A newer image is published, checked against the release key: version "+s.Latest.Version+", "+s.Latest.Digest+".",
-			"To move to it, write this line in the .env beside compose.yaml:", "  "+s.EnvLine,
-			"then run there:", "  "+s.Commands[0], "  "+s.Commands[1])
+			"To move to it, run beside your compose file:", "  "+s.Commands[0], "  "+s.Commands[1],
+			"(a compose file that pins the image by digest: first write this line in the .env beside it: "+s.EnvLine+")")
 	} else if s.Latest != nil {
 		out = append(out, "Latest published image: version "+s.Latest.Version+" (not newer than this one).")
 	}

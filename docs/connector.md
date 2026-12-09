@@ -12,10 +12,53 @@ the hub's machine card and privacy page say: this PC runs its own server; its ow
 
 ## With Docker, beside your server
 
-The agent runs as a second container next to your `llama-server`. It needs no GPU, no model folder and no privileges: only
-its state volume and the network to reach your server and the hub. `compose.connector.yaml` in the repository is the
-example below, ready to edit. The image is the one of the full container host (`docs/docker.md`): it also holds the engine,
-which a connector never starts, so it is larger than the connector alone would need (about 1.7 GB).
+The agent runs as a second container next to your `llama-server`. It needs no GPU, no model folder and no `user:` line: only
+a state folder and the network to reach your server and the hub. Add this service to the compose file of your server
+(`compose.connector.minimal.yaml` in the repository), with your server's service name and port in `CR_SERVER` and the code
+from the hub's *Add a machine* in place of `<pairing code>` (the hub's setup page shows it filled in):
+
+```yaml
+services:
+  cr-agent:
+    image: ghcr.io/cheetahrunout/cr-agent:latest
+    command: ["run", "--no-tray"]
+    restart: unless-stopped
+    environment:
+      CR_SERVER: "llama-server:8080"      # host:port of your own server
+      CR_PAIR_CODE: "<pairing code>"      # used once
+    volumes: ["./cr-agent-state:/data"]
+```
+
+Then, within the 10 minutes the code lasts:
+
+```sh
+docker compose up -d
+docker compose exec cr-agent cragent status
+```
+
+`./cr-agent-state` is a plain folder beside the file; Docker makes it, owned by root. The agent starts as root only to give
+that folder to its own user (65532), then drops to that user for good, with every capability cleared and no new privileges,
+before it does anything else (`docs/docker.md`, *How the agent starts*). It needs no digest either: it hashes its own
+programs and compares them with the signed record of its version, and `cragent status` says whether it is a signed image.
+The image is the one of the full container host (`docs/docker.md`): it also holds the engine, which a connector never
+starts, so it is larger than the connector alone would need (about 1.7 GB).
+
+The code is used once. The agent saves its machine key in `./cr-agent-state`; after that the variable is ignored (the log
+says so once), and you can leave it out. A code the hub refuses leaves the agent running and unpaired, and the log says
+why; get a new code and start it again with that one. If the container restarts in the middle of pairing, it presents the
+same key again rather than spending the code twice.
+
+`docker compose logs cr-agent` shows the agent's log; it is also in `./cr-agent-state/logs/`.
+
+`docker compose exec cr-agent cragent status` says whether it is paired, whether your server answers, and what it offers
+the hub (each model's id, state, context per person and whether it takes images); `cragent pair <code>`, `unpair`, `pause`
+and `resume` work as for the full container (`docs/docker.md`, *Approvals and everything the tray does*).
+
+### The locked-down file, with a server key
+
+`compose.connector.yaml` in the repository is the stricter example, with the server beside it: the agent with a read-only
+root, no capability from the start (`user: "65532"`, `cap_drop: [ALL]`), the image pinned by digest, a health check, and
+your server's API key as a Docker secret:
 
 ```yaml
 services:
@@ -53,23 +96,8 @@ volumes:
   cr-agent-state:
 ```
 
-To link it to the hub: in the hub, choose *Add a machine*, type the machine's name, and copy the code. Then start it with
-the code once:
-
-```sh
-CR_PAIR_CODE=K7M2-9QWD-X3 docker compose up -d
-```
-
-The code lasts 10 minutes and is used once. The agent saves its machine key in the state volume; after that the variable is
-ignored (the log says so once), and you can leave it out. A code the hub refuses leaves the agent running and unpaired, and
-the log says why; get a new code and start it again with that one. If the container restarts in the middle of pairing, it
-presents the same key again rather than spending the code twice.
-
-`docker compose logs cr-agent` shows the agent's log; it is also in the volume under `logs/`.
-
-`docker compose exec cr-agent cragent status` says whether it is paired, whether your server answers, and what it offers
-the hub (each model's id, state, context per person and whether it takes images); `cragent pair <code>`, `unpair`, `pause`
-and `resume` work as for the full container (`docs/docker.md`, *Approvals and everything the tray does*).
+Start it with the code once: `CR_PAIR_CODE=K7M2-9QWD-X3 docker compose up -d`. A server with an API key needs
+`CR_SERVER_KEY_FILE` in the minimal file too, with the secret.
 
 ### The variables
 
@@ -130,9 +158,11 @@ and the hub is offered them.
   agent's connection to your server dials only that address, follows no redirect, uses no proxy, and speaks plain http.
   Keep your server on a private network (the compose network above), not open to the internet.
 - The hub names only model ids the agent reported. Request paths stay the same closed list as on a managed machine, and the
-  chat body the same list of fields.
+  chat body the same list of fields. `/props` (agent 0.2.10) is asked of your server as `/props?model=<its name>&autoload=false`,
+  so asking never loads a model, and the hub gets only the chat template (at most 128 KiB), the context per person, whether
+  it takes images and the hub's own id of the model: never your server's name for it, its paths, or what its slots hold.
 - A connector serves only a hub new enough to know what it is (protocol 1.1). With an older hub it refuses every request
   and the log says the hub is too old.
 - There is no self-update inside the container. The agent checks the signed image record daily, and `cragent status`
-  says when a newer image is published, with its digest: write it in your compose file (or `.env`), then run `docker compose
-  pull` and `docker compose up -d`.
+  says when a newer image is published: with the `:latest` tag run `docker compose pull` and `docker compose up -d` (a
+  compose file pinned by digest: write the new digest in it first; the status shows it).

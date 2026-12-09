@@ -81,7 +81,7 @@ var serveFlags = map[string]flagRule{
 	"--fit":                 {kind: kEnum, enum: []string{"off"}},
 	// Drafting ahead with the model's own layers (B84): the one value the agent ever passes.
 	"--spec-type":     {kind: kEnum, enum: []string{"draft-mtp"}},
-	"-c":              {kind: kInt, min: 512, max: 262144},
+	"-c":              {kind: kInt, min: 512, max: protocol.MaxCtx},
 	"-ngl":            {kind: kInt, min: 0, max: 1024},
 	"-t":              {kind: kInt, min: 1, max: 256},
 	"-ctk":            {kind: kEnum, enum: []string{"f16", "q8_0"}},

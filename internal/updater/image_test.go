@@ -45,7 +45,7 @@ func TestImageCheck(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if h := c.Hello(); h == nil || h.Verified || h.Digest != running {
+	if h := c.Hello(); h == nil || h.Verified || h.Digest != "" {
 		t.Fatalf("before a check: %+v", h)
 	}
 	if err := c.Check(context.Background()); err != nil {
@@ -101,9 +101,9 @@ func TestImageCheck(t *testing.T) {
 	if c4.Hello().Verified {
 		t.Fatal("an unsigned digest was verified")
 	}
-	// No digest set: hello carries no image.
+	// A digest that is no digest is dropped: hello still says what runs, not verified.
 	c5, _ := NewImageChecker(ImageConfig{Keys: keys, Version: "0.2.9", Digest: "latest", Transport: srv.Transport()})
-	if c5.Hello() != nil {
+	if h := c5.Hello(); h == nil || h.Verified || h.Digest != "" {
 		t.Fatal("a tag was reported as a digest")
 	}
 
@@ -116,5 +116,74 @@ func TestImageCheck(t *testing.T) {
 	}
 	if c.Status().Latest.Version != "0.3.0" {
 		t.Fatal("an untrusted record replaced a verified one")
+	}
+}
+
+// From 0.2.10 the agent judges a signed image by its own programs against the record's files (protocol 1.3 draft): no
+// digest from the host is needed, and hello carries the record's digest only when they match.
+func TestImageSignedByItsPrograms(t *testing.T) {
+	key := sign.ThrowawayKey()
+	keys := []trust.Key{{ID: key.ID, Public: key.Public, Status: "current"}}
+	dir := t.TempDir()
+	srv := relsrv.New(dir)
+	defer srv.Close()
+	agentSum, engineSum := strings.Repeat("1", 64), strings.Repeat("2", 64)
+	publish := func(version string, seq int64, files []imagerec.ProgramFile) {
+		r := &imagerec.Record{Kind: imagerec.Kind, Version: version, ReleaseSeq: seq, Platform: imagerec.Platform, Image: imagerec.Image,
+			Digest: digestOf('e'), Protocol: "1.1", Engines: []imagerec.Engine{{ID: "llama", Tag: "b13056", SHA256: []string{strings.Repeat("a", 64)}}},
+			Files: files}
+		raw := imagerec.Marshal(r)
+		sig, _ := imagerec.Sign(raw, key)
+		d := filepath.Join(dir, "v"+version)
+		os.MkdirAll(d, 0o755)
+		os.WriteFile(filepath.Join(d, imagerec.File), raw, 0o644)
+		os.WriteFile(filepath.Join(d, imagerec.SigFile), sig, 0o644)
+	}
+	both := []imagerec.ProgramFile{{Path: imagerec.Programs[0], SHA256: agentSum}, {Path: imagerec.Programs[1], SHA256: engineSum}}
+	publish("0.2.10", 8, both)
+	srv.Latest = "0.2.10"
+	check := func(hashes map[string]string, digest string) (*ImageChecker, ImageStatus) {
+		c, err := NewImageChecker(ImageConfig{Keys: keys, Version: "0.2.10", Digest: digest, Hashes: hashes, Transport: srv.Transport()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.Check(context.Background())
+		return c, c.Status()
+	}
+	ours := map[string]string{imagerec.Programs[0]: agentSum, imagerec.Programs[1]: engineSum}
+	c, s := check(ours, "")
+	if h := c.Hello(); !h.Verified || h.Digest != digestOf('e') || h.Version != "0.2.10" || !s.Verified || s.Why != "" {
+		t.Fatalf("matching programs: %+v %+v", h, s)
+	}
+	// One program differs, or cannot be read: not a signed image, and no digest in hello.
+	for name, hashes := range map[string]map[string]string{
+		"agent differs":  {imagerec.Programs[0]: strings.Repeat("3", 64), imagerec.Programs[1]: engineSum},
+		"runner differs": {imagerec.Programs[0]: agentSum, imagerec.Programs[1]: strings.Repeat("3", 64)},
+		"runner missing": {imagerec.Programs[0]: agentSum},
+	} {
+		c, s := check(hashes, "")
+		if h := c.Hello(); h.Verified || h.Digest != "" || s.Verified || s.Why == "" {
+			t.Errorf("%s: %+v %+v", name, h, s)
+		}
+	}
+	// CR_IMAGE_DIGEST does not make a mismatch signed.
+	if c, _ := check(map[string]string{}, digestOf('e')); c.Hello().Verified {
+		t.Error("the host's digest made unmatched programs signed")
+	}
+	// No record of this version at all.
+	c, err := NewImageChecker(ImageConfig{Keys: keys, Version: "0.2.11", Hashes: ours, Transport: srv.Transport()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Check(context.Background())
+	if h := c.Hello(); h.Verified || h.Digest != "" || h.Version != "0.2.11" {
+		t.Errorf("no record: %+v", h)
+	}
+	// A record whose files leave out the agent itself is not enough.
+	publish("0.2.12", 9, both[1:])
+	c, _ = NewImageChecker(ImageConfig{Keys: keys, Version: "0.2.12", Hashes: ours, Transport: srv.Transport()})
+	c.Check(context.Background())
+	if c.Hello().Verified {
+		t.Error("a record without the agent's program matched")
 	}
 }

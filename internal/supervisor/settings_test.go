@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/cheetahrunout/cr-agent/internal/protocol"
+	"github.com/cheetahrunout/cr-agent/internal/stratalock"
 )
 
 func TestCheckSettings(t *testing.T) {
@@ -130,5 +131,45 @@ func TestDialEngineTable(t *testing.T) {
 	}
 	if forgetSocket(""); len(sockets) != 0 {
 		t.Fatal("an empty path changed the table")
+	}
+}
+
+// The context cap is min(n_ctx_train, 1,048,576) on llama.cpp (agent 0.2.10; it was 262,144): the pre-load check is what
+// stops a context that does not fit.
+func TestContextCap(t *testing.T) {
+	for _, c := range []struct {
+		train, ctx int
+		ok         bool
+	}{
+		{1 << 20, 1 << 20, true},
+		{1 << 20, 524288, true},
+		{1 << 20, 1<<20 + 1, false},
+		{0, 1 << 20, true}, // n_ctx_train unknown: the schema's cap
+		{262144, 262144, true},
+		{262144, 262145, false},
+		{2 << 20, 1<<20 + 1, false}, // a model trained longer still stops at 1,048,576
+	} {
+		s := DefaultSettings(8)
+		s.Ctx = c.ctx
+		fe := CheckSettings(s, Limits{LogicalCores: 16, NLayer: 40, NCtxTrain: c.train})
+		if (fe == nil) != c.ok || (fe != nil && fe.Field != "ctx") {
+			t.Errorf("train %d, ctx %d: %v", c.train, c.ctx, fe)
+		}
+	}
+	if protocol.MaxCtx != 1048576 {
+		t.Fatalf("MaxCtx %d", protocol.MaxCtx)
+	}
+}
+
+// Strata keeps its pack's ctx_max (262,144 in the lock) whatever the schema now takes.
+func TestStrataKeepsItsPackCap(t *testing.T) {
+	p := &stratalock.Pinned().Packs[0]
+	s := protocol.Settings{Ctx: p.CtxMax, GPULayers: protocol.AllLayers(), Threads: 8, KVType: "int8", FlashAttn: "on"}
+	if fe := CheckStrataSettings(s, p); fe != nil {
+		t.Fatalf("the pack's own cap refused: %v", fe)
+	}
+	s.Ctx = p.CtxMax + 1
+	if fe := CheckStrataSettings(s, p); fe == nil || fe.Field != "ctx" || p.CtxMax != 262144 {
+		t.Fatalf("over the pack's cap: %v (cap %d)", fe, p.CtxMax)
 	}
 }

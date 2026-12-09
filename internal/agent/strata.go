@@ -38,7 +38,7 @@ var llamaKV = []string{"f16", "q8_0"}
 // engines is hello.engines: llama.cpp always, Strata when this build has it (Windows) and the agent was given it.
 func (a *Agent) engines() []protocol.EngineInfo {
 	out := []protocol.EngineInfo{{ID: protocol.EngineLlama, Version: a.cfg.LlamaTag, State: protocol.EngineReady, KVTypes: llamaKV,
-		Drafting: true, CtxMax: 262144, MaxParallel: supervisor.MaxParallel}}
+		Drafting: true, CtxMax: protocol.MaxCtx, MaxParallel: supervisor.MaxParallel}}
 	if a.cfg.Strata == nil || runtime.GOOS != "windows" {
 		return out
 	}

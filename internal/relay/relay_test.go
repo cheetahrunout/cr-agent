@@ -26,7 +26,7 @@ func TestRewriteBody(t *testing.T) {
 		t.Fatalf("non-stream body %s", out)
 	}
 
-	many := `{"messages":[` + strings.Repeat(`{"role":"user","content":"x"},`, 200) + `{"role":"user","content":"x"}]}`
+	many := `{"messages":[` + strings.Repeat(`{"role":"user","content":"x"},`, 2000) + `{"role":"user","content":"x"}]}`
 	big := `{"messages":[{"role":"user","content":"` + strings.Repeat("a", MaxBody) + `"}]}`
 	for name, c := range map[string]struct {
 		body   string
@@ -35,7 +35,7 @@ func TestRewriteBody(t *testing.T) {
 		"unknown field": {`{"messages":[{"role":"user","content":"x"}],"lora":"C:/x"}`, 400},
 		"slot field":    {`{"messages":[{"role":"user","content":"x"}],"id_slot":0}`, 400},
 		"no messages":   {`{"model":"x"}`, 400},
-		"201 messages":  {many, 400},
+		"2001 messages": {many, 400},
 		"n=2":           {`{"messages":[{"role":"user","content":"x"}],"n":2}`, 400},
 		"too big":       {big, 413},
 		"empty":         {``, 400},

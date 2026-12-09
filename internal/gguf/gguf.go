@@ -83,6 +83,17 @@ type Header struct {
 	// --spec-type draft-mtp drafts with. HasNextN says the key is there at all (protocol 1.2 draft).
 	NextNLayers int64
 	HasNextN    bool
+	// IndexerHeadCount and IndexerKeyLength are attention.indexer.head_count, key_length and top_k, and
+	// IndexerKPool and IndexerKPoolRow attention.indexer.kpool and kpool_row: a sparse-attention model's lightning indexer,
+	// which keeps a cache of its own beside the KV cache (fit.IndexerBytes). 0 when absent.
+	IndexerHeadCount int64
+	IndexerKeyLength int64
+	IndexerTopK      int64
+	IndexerKPool     int64
+	IndexerKPoolRow  int64
+	// CompressRatio is the first non-zero value of attention.compress_ratios (qwen4exp: the block its indexer pools keys
+	// over); with one, b13056 caches the raw and the pooled key side by side. 0 when absent.
+	CompressRatio int64
 
 	Tensors    []Tensor
 	DataOffset uint64 // absolute offset of the data section
@@ -442,6 +453,23 @@ func Parse(src io.Reader, limit uint64, deadline time.Time) (*Header, error) {
 	h.SSMState = num(a + "ssm.state_size")
 	if _, ok := kv[a+"nextn_predict_layers"]; ok {
 		h.HasNextN, h.NextNLayers = true, num(a+"nextn_predict_layers")
+	}
+	h.IndexerHeadCount = num(a + "attention.indexer.head_count")
+	h.IndexerKeyLength = num(a + "attention.indexer.key_length")
+	h.IndexerTopK = num(a + "attention.indexer.top_k")
+	h.IndexerKPool = num(a + "attention.indexer.kpool")
+	h.IndexerKPoolRow = num(a + "attention.indexer.kpool_row")
+	if v, ok := kv[a+"attention.compress_ratios"]; ok {
+		if v.kind == tArray {
+			for _, r := range v.arr {
+				if r != 0 {
+					h.CompressRatio = r
+					break
+				}
+			}
+		} else {
+			h.CompressRatio = v.i
+		}
 	}
 	if v, ok := kv["tokenizer.ggml.tokens"]; ok && v.kind == tArray {
 		h.NVocab = int64(v.arrLen)

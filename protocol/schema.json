@@ -85,7 +85,7 @@
       "type": "object", "additionalProperties": false,
       "required": ["ctx", "gpu_layers", "threads", "kv_type", "flash_attn"],
       "properties": {
-        "ctx": { "type": "integer", "minimum": 4096, "maximum": 262144 },
+        "ctx": { "type": "integer", "minimum": 4096, "maximum": 1048576, "description": "the whole context; agent 0.2.10 takes up to 1,048,576 on llama (its engines entry says ctx_max), older agents 262,144; Strata up to its pack's ctx_max" },
         "gpu_layers": { "oneOf": [{ "const": "all" }, { "type": "integer", "minimum": 0, "maximum": 1024 }] },
         "threads": { "type": "integer", "minimum": 1, "maximum": 256 },
         "kv_type": { "enum": ["f16", "q8_0", "int8"], "description": "int8 is strata's 8-bit cache (1.2 draft); the agent refuses a value its engine does not list" },
@@ -133,9 +133,9 @@
     "machineMode": { "enum": ["managed", "connector"], "description": "proto 1.1 (ruling B88): a connector relays to its host's own llama-server; absent means managed" },
     "runtime": { "enum": ["native", "container"], "description": "proto 1.1 (ruling B86): whether the agent runs in a container" },
     "image": {
-      "description": "ruling B86: the image a container agent runs, as its compose file names it by digest, and whether that digest matched a signed image record (image.json) the agent verified with its compiled-in release key",
+      "description": "ruling B86, changed by the 1.3 draft: the image a container agent runs, and whether it is a signed one: the agent hashes its own programs and compares them with the files of the signed image record (image.json) of its own version, verified with its compiled-in release key. digest is that record's digest when the files match, else absent",
       "type": "object", "additionalProperties": false,
-      "required": ["digest", "version", "verified"],
+      "required": ["version", "verified"],
       "properties": {
         "digest": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
         "version": { "$ref": "#/$defs/semver" },
@@ -174,7 +174,7 @@
         "proto": { "$ref": "#/$defs/proto" },
         "platform": { "enum": ["windows-amd64", "linux-amd64", "darwin-arm64"] },
         "backend": { "enum": ["cuda", "metal", "vulkan", "cpu"] },
-        "capabilities": { "type": "array", "items": { "enum": ["chunked_bodies", "vision", "config", "inspect", "parallel", "engines"] } },
+        "capabilities": { "type": "array", "items": { "enum": ["chunked_bodies", "vision", "config", "inspect", "parallel", "engines", "thinking", "props"] } },
         "supported_archs": { "type": "array", "items": { "type": "string" } },
         "supported_pre_tokenizers": { "type": "array", "items": { "type": "string", "maxLength": 64 }, "maxItems": 1024, "description": "tokenizer.ggml.pre names the pinned engine loads (agent 0.2.9, ruling B87); absent from older agents, which check nothing" },
         "llama_tag": { "type": "string" },
@@ -273,7 +273,7 @@
       "required": ["arch", "kv", "tensors_bytes", "split_count"],
       "properties": {
         "arch": { "type": "string" },
-        "kv": { "type": "object", "additionalProperties": false, "properties": { "block_count": { "type": "integer" }, "context_length": { "type": "integer" }, "embedding_length": { "type": "integer" }, "head_count": { "type": "integer" }, "head_count_kv": { "type": "integer" }, "key_length": { "type": "integer" }, "value_length": { "type": "integer" }, "sliding_window": { "type": "integer" }, "n_vocab": { "type": "integer" }, "expert_count": { "type": "integer" }, "expert_used_count": { "type": "integer" }, "ssm_state": { "type": "integer" }, "file_type": { "type": "integer" } } },
+        "kv": { "type": "object", "additionalProperties": false, "properties": { "block_count": { "type": "integer" }, "context_length": { "type": "integer" }, "embedding_length": { "type": "integer" }, "head_count": { "type": "integer" }, "head_count_kv": { "type": "integer" }, "key_length": { "type": "integer" }, "value_length": { "type": "integer" }, "sliding_window": { "type": "integer" }, "n_vocab": { "type": "integer" }, "expert_count": { "type": "integer" }, "expert_used_count": { "type": "integer" }, "ssm_state": { "type": "integer" }, "file_type": { "type": "integer" }, "indexer_head_count": { "type": "integer", "description": "1.3 draft: attention.indexer.head_count of a lightning indexer (qwen4exp); absent without one" }, "indexer_key_length": { "type": "integer" }, "indexer_top_k": { "type": "integer" } } },
         "tensors_bytes": { "type": "object", "additionalProperties": false, "properties": { "token_embd": { "type": "integer" }, "output": { "type": "integer" }, "per_layer_repeating": { "type": "integer" }, "total": { "type": "integer" } } },
         "split_count": { "type": "integer", "minimum": 1 },
         "pre_tokenizer": { "type": "string", "maxLength": 64, "description": "tokenizer.ggml.pre when the file's tokenizer is one the engine reads it for (agent 0.2.9, ruling B87); absent when the file has none or the engine ignores it. Absent, \"default\" or a name in hello.supported_pre_tokenizers loads" },
@@ -286,10 +286,11 @@
       "required": ["v", "t", "id", "path", "stream"],
       "properties": {
         "v": { "const": 1 }, "t": { "const": "req" }, "id": { "$ref": "#/$defs/ulidId" },
-        "path": { "enum": ["/v1/chat/completions", "/v1/models", "/health"] },
+        "path": { "enum": ["/v1/chat/completions", "/v1/models", "/health", "/props"] },
         "stream": { "type": "boolean" },
         "body": { "type": "object" },
-        "body_parts": { "type": "integer", "minimum": 1, "maximum": 128 }
+        "body_parts": { "type": "integer", "minimum": 1, "maximum": 128, "description": "1.3 draft (capability chunked_bodies): the body comes in this many req.body frames, seq 0..N-1, each the base64 of the next slice of the UTF-8 JSON body; never with body" },
+        "model": { "$ref": "#/$defs/modelId", "description": "1.3 draft (capability props): the hub id of the model a /props request is about; only with /props" }
       }
     },
     "reqBody": { "type": "object", "additionalProperties": false, "required": ["v", "t", "id", "seq", "data"], "properties": { "v": { "const": 1 }, "t": { "const": "req.body" }, "id": { "$ref": "#/$defs/ulidId" }, "seq": { "type": "integer", "minimum": 0 }, "data": { "type": "string" } } },

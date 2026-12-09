@@ -1,0 +1,1 @@
+{ "_reason": "body and body_parts together", "v": 1, "t": "req", "id": "r-01JCKZ3Q9X8YB7N6M5P4R3S2T8", "path": "/v1/chat/completions", "stream": false, "body": { "messages": [] }, "body_parts": 2 }

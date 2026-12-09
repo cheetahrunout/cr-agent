@@ -62,7 +62,7 @@ func (a *Agent) connectorHello() *protocol.Hello {
 		Proto:                protocol.ProtoConnector,
 		Platform:             runtime.GOOS + "-" + runtime.GOARCH,
 		Backend:              "cuda",
-		Capabilities:         []string{"config"},
+		Capabilities:         []string{"config", protocol.CapChunkedBodies, protocol.CapThinking, protocol.CapProps},
 		SupportedArchs:       []string{},
 		LlamaTag:             r.Build,
 		Hardware:             protocol.Hardware{Pools: []protocol.Pool{}, OS: osName},

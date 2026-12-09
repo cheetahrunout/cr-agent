@@ -6,9 +6,9 @@
 //	signtool sign -dist <dir> -prev <manifest.json> | -first   re-hash, set release_seq, sign
 //	signtool verify -dist <dir>           check a signed release folder the way an agent would
 //	signtool trust-check                  fail unless the compiled-in key list can ship
-//	signtool image-record -version X -digest sha256:… -out <dir>   write the unsigned image.json of a container image (scripts/build-image.ps1 runs this)
+//	signtool image-record -version X -digest sha256:… -cragent <file> -crengine <file> -out <dir>   write the unsigned image.json of a container image, with its two programs hashed (scripts/build-image.ps1 runs this)
 //	signtool sign-image -dir <dir> -prev <image.json> | -first   set release_seq and sign image.json with the release key
-//	signtool verify-image -dir <dir> [-digest sha256:…]   check a signed image record the way the container agent does
+//	signtool verify-image -dir <dir> [-digest sha256:…] [-cragent <file> -crengine <file>]   check a signed image record the way the container agent does
 //
 // The passphrase is typed at the console without echo. There is no flag, environment variable or
 // file for it, and it is never written anywhere. Nothing is stored: the key is derived, used and wiped.

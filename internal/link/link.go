@@ -323,8 +323,12 @@ func (c *Client) decodeError(s *Session, err error) {
 	case errors.As(err, &re):
 		c.log.Warn("request refused", "id", re.ID, "why", Clip(re.Msg))
 		if re.ID != "" {
-			_ = s.Send(&protocol.ResHead{ID: re.ID, Status: http.StatusBadRequest, CType: "application/json"})
-			_ = s.Send(&protocol.ResEnd{ID: re.ID, Reason: protocol.ReasonError, Error: "invalid_request"})
+			status, code := http.StatusBadRequest, "invalid_request"
+			if re.Status != 0 {
+				status, code = re.Status, re.Code
+			}
+			_ = s.Send(&protocol.ResHead{ID: re.ID, Status: status, CType: "application/json"})
+			_ = s.Send(&protocol.ResEnd{ID: re.ID, Reason: protocol.ReasonError, Error: code})
 		}
 	default:
 		c.log.Warn("malformed frame dropped", "err", Clip(err.Error()))
@@ -355,8 +359,9 @@ func clampWelcome(w *protocol.Welcome) {
 	if w.Limits.MaxFrame <= 0 || w.Limits.MaxFrame > MaxPayload {
 		w.Limits.MaxFrame = 256 * 1024
 	}
-	if w.Limits.MaxBody <= 0 || w.Limits.MaxBody > 256*1024 {
-		w.Limits.MaxBody = 256 * 1024
+	// The agent assembles request bodies up to protocol.MaxBody itself (1.3 draft); the hub's figure is informational.
+	if w.Limits.MaxBody <= 0 || w.Limits.MaxBody > protocol.MaxBody {
+		w.Limits.MaxBody = protocol.MaxBody
 	}
 	if w.Mode != "update_required" {
 		w.Mode = "normal"

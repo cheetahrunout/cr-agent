@@ -33,6 +33,7 @@ func TestCheckAcceptsBuildArgs(t *testing.T) {
 	for _, s := range []protocol.Settings{
 		supervisor.DefaultSettings(8),
 		{Ctx: 262144, GPULayers: protocol.Layers(12), Threads: 256, KVType: "q8_0", FlashAttn: "auto", Parallel: &four, NCPUMoE: &moe, ChatTemplate: "chatml"},
+		{Ctx: protocol.MaxCtx, GPULayers: protocol.Layers(12), Threads: 8, KVType: "q8_0", FlashAttn: "on"}, // 1,048,576 (agent 0.2.10)
 	} {
 		args := supervisor.BuildArgs(supervisor.Launch{ModelPath: model, Alias: "local-file-my-model.q8_0", APIKey: strings.Repeat("ab", 32), Settings: s, Socket: sock})
 		c, err := p.Check(StartRequest{Bin: "llama-server", Args: args, GPU: "1"})
@@ -98,7 +99,7 @@ func TestCheckRefuses(t *testing.T) {
 		"an existing socket":         {Bin: "llama-server", Args: with("--host", existing)},
 		"a short key":                {Bin: "llama-server", Args: with("--api-key", "abc")},
 		"an alias with a slash":      {Bin: "llama-server", Args: with("--alias", "a/b")},
-		"ctx too large":              {Bin: "llama-server", Args: with("-c", "300000")},
+		"ctx too large":              {Bin: "llama-server", Args: with("-c", "1048577")},
 		"ctx with a sign":            {Bin: "llama-server", Args: with("-c", "+4096")},
 		"five slots":                 {Bin: "llama-server", Args: with("-np", "5")},
 		"another cache type":         {Bin: "llama-server", Args: with("-ctk", "q4_0")},

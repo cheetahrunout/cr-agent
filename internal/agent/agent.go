@@ -239,6 +239,7 @@ func New(cfg Config) *Agent {
 	a := &Agent{cfg: cfg, log: cfg.Log, state: protocol.EngineUnloaded, mode: "normal",
 		cmdJobs: map[string]string{}, inspects: map[string]context.CancelFunc{}}
 	a.relay = relay.New(a.target, cfg.Log)
+	a.relay.Engine = a.servingEngine
 	if cfg.Connector != nil {
 		a.relay.Client, a.relay.Upstream = cfg.Connector.Client(), cfg.Connector
 		// The first look before anything is said to the hub, so hello already says what the server offers.
@@ -422,13 +423,25 @@ func (a *Agent) target(modelID string) (string, string, string, bool) {
 	return b, k, al, true
 }
 
+// servingEngine is the managed engine of the loaded model (llama or strata), for the relay's fitting of reasoning_effort; ""
+// in connector mode, whose server is llama.cpp.
+func (a *Agent) servingEngine() string {
+	if a.cfg.Connector != nil {
+		return ""
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.engineID
+}
+
 // capabilities: "parallel" says that a load may ask for up to 4 slots, so the hub may offer sharing (ruling B74).
-// An agent without it refuses parallel != 1.
+// An agent without it refuses parallel != 1. chunked_bodies, thinking and props are protocol 1.3 (draft): bodies up to
+// 8 MiB in req.body parts, chat_template_kwargs and reasoning_effort, and /props as a request path.
 func (a *Agent) capabilities() []string {
 	if a.cfg.Models != nil {
-		return []string{"config", "inspect", "parallel", "engines"}
+		return []string{"config", "inspect", "parallel", "engines", protocol.CapChunkedBodies, protocol.CapThinking, protocol.CapProps}
 	}
-	return []string{"config", "parallel", "engines"}
+	return []string{"config", "parallel", "engines", protocol.CapChunkedBodies, protocol.CapThinking, protocol.CapProps}
 }
 
 func (a *Agent) localModels() ([]protocol.LocalModel, []protocol.Job) {
@@ -576,7 +589,10 @@ func (a *Agent) OnFrame(s *link.Session, f protocol.Frame) {
 			a.log.Info("cancel for an unknown id dropped", "id", link.Clip(f.ID))
 		}
 	case *protocol.ReqBody:
-		a.log.Info("req.body dropped: chunked bodies are not supported yet", "id", link.Clip(f.ID))
+		// A part of a body being assembled (protocol 1.3 draft); a part for any other id is late or stray, and dropped.
+		if !a.relay.Part(f) {
+			a.log.Info("req.body for an id whose body is not being assembled dropped", "id", link.Clip(f.ID))
+		}
 	case *protocol.Cmd:
 		go a.handleCmd(s, f)
 	}

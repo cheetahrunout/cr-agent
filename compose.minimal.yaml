@@ -1,0 +1,22 @@
+services:
+  agent:
+    image: ghcr.io/cheetahrunout/cr-agent:latest
+    command: ["run", "--no-tray", "--models-dir", "/models"]
+    restart: unless-stopped
+    environment:
+      CR_PAIR_CODE: "<pairing code>"
+    volumes: ["./cr-agent-state:/data", "./models:/models", "cr-run:/run/cr"]
+    depends_on: [engine]
+  engine:
+    image: ghcr.io/cheetahrunout/cr-agent:latest
+    entrypoint: ["/usr/local/bin/crengine"]
+    restart: unless-stopped
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    user: "65532"
+    gpus: all
+    volumes: ["./models:/models:ro", "cr-run:/run/cr"]
+volumes:
+  cr-run:      # the two programs' sockets: a Unix socket does not work in a folder shared from Windows

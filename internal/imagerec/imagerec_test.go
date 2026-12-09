@@ -118,3 +118,56 @@ func TestShapeIsTheDraft(t *testing.T) {
 		t.Fatalf("commands %v", c)
 	}
 }
+
+// files (protocol 1.3 draft): 1..8 entries, each an absolute path of at most 128 characters and a 64-hex SHA-256; a record
+// without them (0.2.9's) stays valid, and they are signed with the rest.
+func TestFiles(t *testing.T) {
+	h := strings.Repeat("ab", 32)
+	ok := func(fs []ProgramFile) error { r := sample(); r.Files = fs; return r.Validate() }
+	if err := ok(nil); err != nil {
+		t.Fatalf("a record without files: %v", err)
+	}
+	two := []ProgramFile{{Programs[0], h}, {Programs[1], h}}
+	if err := ok(two); err != nil {
+		t.Fatalf("two files: %v", err)
+	}
+	eight := []ProgramFile{}
+	for i := 0; i < 8; i++ {
+		eight = append(eight, ProgramFile{"/usr/local/bin/p" + string(rune('a'+i)), h})
+	}
+	if err := ok(eight); err != nil {
+		t.Fatalf("eight files: %v", err)
+	}
+	long := "/" + strings.Repeat("x", 127)
+	if err := ok([]ProgramFile{{long, h}}); err != nil {
+		t.Fatalf("a path of 128 characters: %v", err)
+	}
+	for name, fs := range map[string][]ProgramFile{
+		"none":           {},
+		"nine":           append(append([]ProgramFile{}, eight...), ProgramFile{"/x", h}),
+		"relative":       {{"usr/local/bin/cragent", h}},
+		"129 characters": {{long + "x", h}},
+		"not clean":      {{"/usr/local/../bin/cragent", h}},
+		"a backslash":    {{`/usr\bin`, h}},
+		"short hash":     {{Programs[0], "abc"}},
+		"upper hex":      {{Programs[0], strings.ToUpper(h)}},
+		"twice":          {{Programs[0], h}, {Programs[0], h}},
+	} {
+		if err := ok(fs); err == nil {
+			t.Errorf("%s accepted", name)
+		}
+	}
+	// Signed, parsed strictly and read back.
+	key := sign.ThrowawayKey()
+	r := sample()
+	r.Files = two
+	raw := Marshal(r)
+	sig, _ := Sign(raw, key)
+	got, err := Verify(raw, sig, keys(key))
+	if err != nil || got.FileOf(Programs[1]) != h || got.FileOf("/bin/sh") != "" {
+		t.Fatalf("verify: %+v %v", got, err)
+	}
+	if _, err := Parse(bytes.Replace(raw, []byte(`"files": [`), []byte(`"files": [], "x": [`), 1)); err == nil {
+		t.Fatal("an unknown field accepted")
+	}
+}

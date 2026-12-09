@@ -1,0 +1,9 @@
+{ "v": 1, "t": "cmd.done", "id": "c-01JCKZ3Q9X8YB7N6M5P4R3S2T9",
+  "result": {
+    "arch": "qwen4exp",
+    "kv": { "block_count": 41, "context_length": 1048576, "head_count_kv": 2, "key_length": 256, "value_length": 256, "n_vocab": 248320,
+            "indexer_head_count": 4, "indexer_key_length": 128, "indexer_top_k": 2048 },
+    "tensors_bytes": { "token_embd": 1000000000, "output": 1000000000, "per_layer_repeating": 560000000, "total": 35000000000 },
+    "split_count": 2,
+    "nextn_layers": 1
+  } }

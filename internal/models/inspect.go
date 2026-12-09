@@ -54,6 +54,10 @@ func (f *Facts) Result() map[string]any {
 	put("expert_count", h.ExpertCount)
 	put("expert_used_count", h.ExpertUsedCount)
 	put("ssm_state", h.SSMState)
+	// A lightning indexer (qwen4exp): the hub's fit counts its own cache from these (protocol 1.3 draft). Absent without one.
+	put("indexer_head_count", h.IndexerHeadCount)
+	put("indexer_key_length", h.IndexerKeyLength)
+	put("indexer_top_k", h.IndexerTopK)
 	if h.FileType >= 0 {
 		kv["file_type"] = h.FileType
 	}

@@ -9,11 +9,14 @@
 #   3. builds what the image packs (the agent, the runner, the unpacked engine, libgomp) and has Microsoft Defender scan
 #      exactly those files (ruling B69): a flag stops the build, and nothing is ever excluded;
 #   4. builds the image from the same build cache, for linux/amd64, with the bases pinned by digest in the Dockerfile;
-#   5. writes dist\image\image.json (unsigned) with the image's digest, and says what the owner does next.
+#   5. tags it ghcr.io/cheetahrunout/cr-agent:<version> and :latest, here only (protocol 1.3 draft, section 4: both tags
+#      are published on the digest the signed record names);
+#   6. copies the image's two programs out of the built image and writes dist\image\image.json (unsigned) with the image's
+#      digest and their SHA-256 (files), and says what the owner does next.
 #
 # It never pushes, never signs and never logs in to a registry. -Debug builds the debug image of the local proofs instead
 # (a local hub, the test key, fakehub): it is tagged cr-agent:debug-local and gets no image.json, because it must never be
-# published.
+# published. -Tag replaces the two tags with one, for a local trial.
 param(
     [string]$Version = "0.2.9",
     [string]$Engine = "",
@@ -27,7 +30,7 @@ $repo = Split-Path -Parent $PSScriptRoot
 Set-Location $repo
 if ($Version -notmatch '^\d{1,3}\.\d{1,3}\.\d{1,3}$') { throw "-Version must be x.y.z" }
 if ($SkipScan -and -not $Debug) { throw "-SkipScan is for the debug image only: a release image is always scanned" }
-if (-not $Tag) { $Tag = if ($Debug) { "cr-agent:debug-local" } else { "cr-agent:$Version-local" } }
+$tags = if ($Tag) { @($Tag) } elseif ($Debug) { @("cr-agent:debug-local") } else { @("ghcr.io/cheetahrunout/cr-agent:$Version", "ghcr.io/cheetahrunout/cr-agent:latest") }
 if (-not $Out) { $Out = Join-Path $repo "dist\image" }
 
 # 1. The reviewed checkout.
@@ -55,9 +58,9 @@ New-Item -ItemType Directory $ctx | Out-Null
 try {
     foreach ($a in $lock.linux.archives) { Copy-Item (Join-Path $Engine $a.name) $ctx }
 
-    $tags = if ($Debug) { "debug" } else { "" }
+    $buildTags = if ($Debug) { "debug" } else { "" }
     $common = @("--platform", "linux/amd64", "--build-context", "engine=$ctx", "--build-arg", "VERSION=$Version",
-        "--build-arg", "TAGS=$tags", "--build-arg", "ENGINE_TAG=$($lock.llama_tag)", "--provenance=false", "--sbom=false")
+        "--build-arg", "TAGS=$buildTags", "--build-arg", "ENGINE_TAG=$($lock.llama_tag)", "--provenance=false", "--sbom=false")
 
     # 3. What the image packs, then the Defender scan of exactly that.
     $pack = Join-Path $Out "pack"
@@ -72,33 +75,48 @@ try {
         & (Join-Path $PSScriptRoot "scan-defender.ps1") -Path $pack, $ctx
     }
 
-    # 4. The image, from the same build cache: the files in it are the files just scanned.
+    # 4. and 5. The image, from the same build cache: the files in it are the files just scanned. Tagged here only.
     $iid = Join-Path $Out "image.id"
+    $tagArgs = @($tags | ForEach-Object { "-t", $_ })
     docker build @common --iidfile $iid --label "org.opencontainers.image.revision=$commit" `
-        --label "org.opencontainers.image.version=$Version" --label "org.opencontainers.image.source=https://github.com/cheetahrunout/cr-agent" -t $Tag .
+        --label "org.opencontainers.image.version=$Version" --label "org.opencontainers.image.source=https://github.com/cheetahrunout/cr-agent" @tagArgs .
     if ($LASTEXITCODE -ne 0) { throw "the image build failed" }
 } finally {
     Remove-Item -Recurse -Force $ctx -ErrorAction SilentlyContinue
 }
 $digest = (Get-Content $iid -Raw).Trim()
 if ($digest -notmatch '^sha256:[0-9a-f]{64}$') { throw "docker did not give the image's digest ($digest)" }
-"image: $Tag  $digest"
+"image: $($tags -join ', ')  $digest"
 
-# 5. The unsigned record.
+# 6. The unsigned record, with the two programs as they are in the built image.
 if ($Debug) {
     "debug image built: it is never published, and gets no image.json."
     exit 0
 }
-go run ./cmd/signtool image-record -version $Version -digest $digest -out $Out
+$progs = Join-Path $Out "programs"
+if (Test-Path $progs) { Remove-Item -Recurse -Force $progs }
+New-Item -ItemType Directory $progs | Out-Null
+$cid = (docker create --platform linux/amd64 $digest).Trim()
+if ($LASTEXITCODE -ne 0 -or -not $cid) { throw "a container of the built image could not be made to copy its programs" }
+try {
+    foreach ($p in @("cragent", "crengine")) {
+        docker cp "${cid}:/usr/local/bin/$p" (Join-Path $progs $p)
+        if ($LASTEXITCODE -ne 0) { throw "/usr/local/bin/$p could not be copied out of the image" }
+    }
+} finally {
+    docker rm $cid | Out-Null
+}
+go run ./cmd/signtool image-record -version $Version -digest $digest -out $Out -cragent (Join-Path $progs "cragent") -crengine (Join-Path $progs "crengine")
 if ($LASTEXITCODE -ne 0) { throw "image.json could not be written" }
 @"
 
-Built from $commit, scanned, not pushed, not signed. Next, by the owner:
-  1. docker tag $Tag ghcr.io/cheetahrunout/cr-agent:$Version ; docker push ghcr.io/cheetahrunout/cr-agent:$Version
-  2. docker buildx imagetools inspect ghcr.io/cheetahrunout/cr-agent:$Version   -> its Digest must be $digest
+Built from $commit, scanned, tagged $($tags -join ' and '), not pushed, not signed. Next, by the owner:
+  1. docker push ghcr.io/cheetahrunout/cr-agent:$Version ; docker push ghcr.io/cheetahrunout/cr-agent:latest
+  2. docker buildx imagetools inspect ghcr.io/cheetahrunout/cr-agent:$Version   -> its Digest must be $digest, and :latest the same
      (the containerd image store gives the digest the registry keeps; with the classic store the pushed digest differs:
-      then write image.json again with: go run ./cmd/signtool image-record -version $Version -digest <pushed digest> -out $Out)
+      then write image.json again with: go run ./cmd/signtool image-record -version $Version -digest <pushed digest> -out $Out
+      -cragent $progs\cragent -crengine $progs\crengine)
   3. sign it with the kept signing tool: signtool sign-image -dir $Out -prev <the last published image.json>   (or -first)
-  4. signtool verify-image -dir $Out -digest $digest
+  4. signtool verify-image -dir $Out -digest $digest -cragent $progs\cragent -crengine $progs\crengine
   5. upload image.json and image.json.minisig to the GitHub release v$Version, and image.json on the hub's admin page.
 "@

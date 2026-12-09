@@ -21,10 +21,10 @@ import (
 	"github.com/cheetahrunout/cr-agent/internal/supervisor"
 )
 
-// Limits of ruling B7 and §10.1.
+// Limits of ruling B7 as protocol 1.3 (draft) changes it, and §10.1.
 const (
-	MaxBody      = 256 * 1024
-	MaxMessages  = 200
+	MaxBody      = protocol.MaxBody
+	MaxMessages  = protocol.MaxMessages
 	maxBatch     = 128 * 1024       // bytes of payload per res.data frame (frames ≤ 256 KiB)
 	maxPlainBody = 16 * 1024 * 1024 // non-stream answer cap
 )
@@ -34,6 +34,8 @@ var allowedFields = map[string]bool{
 	"model": true, "messages": true, "max_tokens": true, "max_completion_tokens": true, "temperature": true,
 	"top_p": true, "stop": true, "seed": true, "stream": true, "stream_options": true, "tools": true,
 	"tool_choice": true, "response_format": true, "n": true,
+	// Protocol 1.3 (draft), capability thinking: checked by checkThinking, passed to the engine unchanged.
+	"chat_template_kwargs": true, "reasoning_effort": true,
 }
 
 // Sender is the link session a request arrived on. Its context ends when the socket is lost.
@@ -65,15 +67,22 @@ type Relay struct {
 	// Upstream is set in connector mode. A 3xx from it is then answered as an error, never relayed: the client does not follow
 	// redirects there, and a redirect is not an answer.
 	Upstream Upstream
+	// Engine names the managed engine that serves now (protocol.EngineLlama or protocol.EngineStrata); nil or "" is llama.cpp
+	// (a connector's server is llama.cpp too). It decides how reasoning_effort is fitted to what the engine takes (thinking.go).
+	Engine func() string
+	// PartTimeout is how long the parts of a chunked body may take, from its req; 0 is PartTimeout (tests set less).
+	PartTimeout time.Duration
 
 	mu       sync.Mutex
 	inflight map[string]flight
 	wg       sync.WaitGroup
+	caps     capsCache // the managed engine's chat template caps, per launch (thinking.go)
 }
 
 type flight struct {
 	ctx    context.Context
 	cancel context.CancelCauseFunc
+	asm    *assembly // set while the request's body parts are being assembled (parts.go)
 }
 
 var errCancelled = errors.New("cancelled by the hub")
@@ -106,7 +115,17 @@ func (r *Relay) Handle(s Sender, req *protocol.Req) {
 		r.Log.Warn("duplicate request id dropped", "id", req.ID)
 		return
 	}
-	r.inflight[req.ID] = flight{ctx, cancel}
+	var asm *assembly
+	if req.BodyParts != nil {
+		if r.assemblingLocked() >= MaxAssembling {
+			r.mu.Unlock()
+			cancel(nil)
+			r.localError(s, req.ID, http.StatusServiceUnavailable, "machine_busy", "too many request bodies are arriving at once")
+			return
+		}
+		asm = newAssembly(*req.BodyParts)
+	}
+	r.inflight[req.ID] = flight{ctx, cancel, asm}
 	r.mu.Unlock()
 	r.wg.Add(1)
 	go func() {
@@ -117,6 +136,13 @@ func (r *Relay) Handle(s Sender, req *protocol.Req) {
 			r.mu.Unlock()
 			cancel(nil)
 		}()
+		if asm != nil {
+			body, ok := r.assemble(ctx, s, req.ID, asm)
+			if !ok {
+				return
+			}
+			req.Body, req.BodyParts = body, nil
+		}
 		r.run(ctx, s, req)
 	}()
 }
@@ -168,6 +194,10 @@ func (r *Relay) Wait() { r.wg.Wait() }
 
 func (r *Relay) run(ctx context.Context, s Sender, req *protocol.Req) {
 	t0 := time.Now()
+	if req.Path == protocol.PathProps {
+		r.props(ctx, s, req, t0)
+		return
+	}
 	modelID := ""
 	if req.Path == protocol.PathChat {
 		modelID = modelOf(req.Body)
@@ -181,7 +211,9 @@ func (r *Relay) run(ctx context.Context, s Sender, req *protocol.Req) {
 	if req.Path == protocol.PathChat {
 		var status int
 		var code, msg string
-		body, status, code, msg = rewriteBody(req.Body, alias, req.Stream)
+		effort := func(v string) string { return r.fitEffort(ctx, base, key, alias, v) }
+		body, status, code, msg = rewriteBodyWith(req.Body, alias, req.Stream, effort)
+		req.Body = nil // the rewritten body is what is sent; the hub's copy is not kept for the length of the answer
 		if status != 0 {
 			r.localError(s, req.ID, status, code, msg)
 			return
@@ -401,11 +433,18 @@ func modelOf(raw protocol.RawObject) string {
 	return m.Model
 }
 
-// rewriteBody re-whitelists the chat body (ruling B7): unknown fields are a local 400, the body is
-// capped at 256 KB and 200 messages, n must be 1, model becomes the alias, stream follows req.stream.
+// rewriteBody re-whitelists the chat body (ruling B7 as protocol 1.3 changes it): unknown fields are a local 400, the body
+// is capped at 8 MiB and 2,000 messages, n must be 1, chat_template_kwargs and reasoning_effort must be inside their bounds,
+// model becomes the alias, stream follows req.stream.
 func rewriteBody(raw protocol.RawObject, alias string, stream bool) (out []byte, status int, code, msg string) {
+	return rewriteBodyWith(raw, alias, stream, nil)
+}
+
+// rewriteBodyWith is rewriteBody with effort, which fits a valid reasoning_effort to what the engine takes: it returns the
+// value to send, or "" to leave the field out (thinking.go). nil sends it unchanged.
+func rewriteBodyWith(raw protocol.RawObject, alias string, stream bool, effort func(string) string) (out []byte, status int, code, msg string) {
 	if len(raw) > MaxBody {
-		return nil, http.StatusRequestEntityTooLarge, "request_too_large", "request body over 256 KB"
+		return nil, http.StatusRequestEntityTooLarge, "request_too_large", "request body over 8 MiB"
 	}
 	if len(raw) == 0 {
 		return nil, http.StatusBadRequest, "invalid_request", "body required"
@@ -424,12 +463,32 @@ func rewriteBody(raw protocol.RawObject, alias string, stream bool) (out []byte,
 		return nil, http.StatusBadRequest, "invalid_request", "messages must be a non-empty array"
 	}
 	if len(msgs) > MaxMessages {
-		return nil, http.StatusBadRequest, "invalid_request", "more than 200 messages"
+		return nil, http.StatusBadRequest, "invalid_request", "more than 2000 messages"
 	}
+	msgs = nil
 	if n, ok := m["n"]; ok {
 		var v int
 		if json.Unmarshal(n, &v) != nil || v != 1 {
 			return nil, http.StatusBadRequest, "invalid_request", "n must be 1"
+		}
+	}
+	if kw, ok := m["chat_template_kwargs"]; ok {
+		if why := checkTemplateKwargs(kw); why != "" {
+			return nil, http.StatusBadRequest, "invalid_request", "chat_template_kwargs: " + why
+		}
+	}
+	if re, ok := m["reasoning_effort"]; ok {
+		v, why := checkEffort(re)
+		if why != "" {
+			return nil, http.StatusBadRequest, "invalid_request", "reasoning_effort: " + why
+		}
+		if effort != nil && v != "" {
+			v = effort(v)
+		}
+		if v == "" {
+			delete(m, "reasoning_effort")
+		} else {
+			m["reasoning_effort"], _ = json.Marshal(v)
 		}
 	}
 	m["model"], _ = json.Marshal(alias)

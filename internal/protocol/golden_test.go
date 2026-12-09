@@ -120,7 +120,7 @@ func TestSettingsBounds(t *testing.T) {
 		settings, field string
 	}{
 		{`{"ctx":2048,"gpu_layers":"all","threads":8,"kv_type":"f16","flash_attn":"on"}`, "ctx"},
-		{`{"ctx":300000,"gpu_layers":"all","threads":8,"kv_type":"f16","flash_attn":"on"}`, "ctx"},
+		{`{"ctx":1048577,"gpu_layers":"all","threads":8,"kv_type":"f16","flash_attn":"on"}`, "ctx"},
 		{`{"ctx":8192,"gpu_layers":"most","threads":8,"kv_type":"f16","flash_attn":"on"}`, "gpu_layers"},
 		{`{"ctx":8192,"gpu_layers":-1,"threads":8,"kv_type":"f16","flash_attn":"on"}`, "gpu_layers"},
 		{`{"ctx":8192,"gpu_layers":10,"threads":0,"kv_type":"f16","flash_attn":"on"}`, "threads"},

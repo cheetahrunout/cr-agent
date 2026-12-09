@@ -58,6 +58,9 @@ func neverHealthy() bool { return sabotage == "unhealthy-"+version }
 var llamaTag = enginelock.Pinned().Tag
 
 func main() {
+	if !dropRoot() {
+		os.Exit(2)
+	}
 	if code, ok := subcommand(os.Args[1:]); ok { // Linux: cragent <command>, answered by the running agent (local.go)
 		os.Exit(code)
 	}

@@ -2,6 +2,16 @@
 
 Add a section here for every release, newest first: scripts\build-release.ps1 refuses a version without one. Its lines also go into the signed release's notes, so write them for the people who use the agent, keep them to plain text, and do not use double quotes.
 
+## 0.2.10
+
+- Longer conversations through the hub: a request can now be up to 8 MB and 2,000 messages, instead of 256 KB and 200. Clients such as Pi no longer have to shorten a long chat early because the hub refused it as too large. A large request travels to your PC in parts, and the agent checks it as a whole before your engine sees it.
+- Thinking settings from clients such as Pi now reach the model: a client can turn a model's thinking on or off and ask for a thinking level. If the model does not know the level asked for, the agent picks the nearest one it knows, so the request is answered instead of refused.
+- The hub can now show clients the chat template of the model that is loaded, so a client like Pi can see that the model thinks and offer its thinking switch. Only the template, the context per person and whether it takes images leave your PC, never what anyone typed.
+- On llama.cpp a model can now be loaded with a context of up to about one million tokens, as far as the model itself was trained for, instead of 262,144. The check before a load decides whether it fits your graphics card. Strata keeps its own limit.
+- The check before a load now counts the extra memory of models with sparse attention, such as Qwen4-35B-A3B, and the working memory that grows with a long context. A long context that would not fit on the card is refused with the numbers, instead of spilling into shared system memory and running far too slowly.
+- Simpler Docker files: the container now starts from a short compose file with the image tag latest, plain folders beside the file, and no user line, digest or .env. The agent starts as root only to make its own folders its own, then drops to an ordinary user with no privileges before it does anything else. The earlier, stricter compose files keep working.
+- In a container, the agent now checks by itself whether it runs a signed image, by comparing its own programs with the signed record of its version. CR_IMAGE_DIGEST is no longer needed.
+
 ## 0.2.9
 
 - Qwen4 models now load. The engine is now llama.cpp b13056, so Qwen4 files that failed with an engine error before, including those already on your PC, load after this update without being downloaded again.

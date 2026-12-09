@@ -11,8 +11,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path"
 	"regexp"
 	"strconv"
+	"strings"
 
 	"github.com/cheetahrunout/cr-agent/internal/sign"
 	"github.com/cheetahrunout/cr-agent/internal/trust"
@@ -40,7 +42,17 @@ type Engine struct {
 	SHA256 []string `json:"sha256"`
 }
 
-// Record is image.json (docs/protocol-1.2-draft.md in the hub repository, section The container).
+// ProgramFile is one program of the image and its SHA-256 (protocol 1.3 draft, section 4).
+type ProgramFile struct {
+	Path   string `json:"path"`
+	SHA256 string `json:"sha256"`
+}
+
+// Programs are the image's two programs, which image-record hashes from the built image and a running agent hashes again
+// to know whether it runs a signed image: the agent itself and the engine service's runner.
+var Programs = []string{"/usr/local/bin/cragent", "/usr/local/bin/crengine"}
+
+// Record is image.json (docs/protocol-1.2-draft.md in the hub repository, section The container; files: the 1.3 draft).
 type Record struct {
 	Kind       string   `json:"kind"`
 	Version    string   `json:"version"`
@@ -50,6 +62,9 @@ type Record struct {
 	Digest     string   `json:"digest"`
 	Engines    []Engine `json:"engines"`
 	Protocol   string   `json:"protocol"`
+	// Files are the image's programs with their SHA-256 (1..8; absent in 0.2.9's records, which stay valid). The agent
+	// judges "a signed image" by them, so the host need not name a digest.
+	Files []ProgramFile `json:"files,omitempty"`
 }
 
 var (
@@ -93,7 +108,32 @@ func (r *Record) Validate() error {
 			}
 		}
 	}
+	if r.Files != nil && (len(r.Files) == 0 || len(r.Files) > 8) {
+		return errors.New("image record: files must be 1..8 entries")
+	}
+	seen := map[string]bool{}
+	for _, f := range r.Files {
+		if !validProgramPath(f.Path) || !reSHA.MatchString(f.SHA256) || seen[f.Path] {
+			return fmt.Errorf("image record: bad file %q", f.Path)
+		}
+		seen[f.Path] = true
+	}
 	return nil
+}
+
+// validProgramPath is an absolute, clean Unix path of at most 128 characters.
+func validProgramPath(p string) bool {
+	return len(p) >= 2 && len(p) <= 128 && p[0] == '/' && path.Clean(p) == p && !strings.ContainsAny(p, "\\\x00")
+}
+
+// FileOf is the record's hash of a program, "" when it names none.
+func (r *Record) FileOf(p string) string {
+	for _, f := range r.Files {
+		if f.Path == p {
+			return f.SHA256
+		}
+	}
+	return ""
 }
 
 // Marshal writes a record the way it is published.

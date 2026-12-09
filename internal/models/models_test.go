@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cheetahrunout/cr-agent/internal/gguf"
 	"github.com/cheetahrunout/cr-agent/internal/gguf/gguftest"
 	"github.com/cheetahrunout/cr-agent/internal/hf"
 	"github.com/cheetahrunout/cr-agent/internal/hf/hftest"
@@ -697,7 +698,7 @@ func TestInspect(t *testing.T) {
 	}
 	allowed := map[string]bool{"block_count": true, "context_length": true, "embedding_length": true, "head_count": true, "head_count_kv": true,
 		"key_length": true, "value_length": true, "sliding_window": true, "n_vocab": true, "expert_count": true, "expert_used_count": true,
-		"ssm_state": true, "file_type": true}
+		"ssm_state": true, "file_type": true, "indexer_head_count": true, "indexer_key_length": true, "indexer_top_k": true}
 	for k := range got.KV {
 		if !allowed[k] {
 			t.Errorf("kv field %q is not in the schema", k)
@@ -965,5 +966,20 @@ func TestHashCacheKey(t *testing.T) {
 	os.Chtimes(p, time.Now().Add(time.Hour), time.Now().Add(time.Hour))
 	if _, lerr := e.m.Resolve("tiny"); lerr == nil || lerr.Code != protocol.ErrHashMismatch {
 		t.Fatalf("a file changed after its first load: %v", lerr)
+	}
+}
+
+// A lightning indexer's keys go to the hub in kv under the names it reads (protocol 1.3 draft); without one they are absent.
+func TestInspectResultIndexer(t *testing.T) {
+	f := &Facts{Header: &gguf.Header{Arch: "qwen4exp", BlockCount: 41, IndexerHeadCount: 4, IndexerKeyLength: 128, IndexerTopK: 2048, SplitCount: 2, FileType: -1}}
+	kv := f.Result()["kv"].(map[string]any)
+	if kv["indexer_head_count"] != int64(4) || kv["indexer_key_length"] != int64(128) || kv["indexer_top_k"] != int64(2048) {
+		t.Fatalf("kv %v", kv)
+	}
+	f.Header.IndexerHeadCount, f.Header.IndexerKeyLength, f.Header.IndexerTopK = 0, 0, 0
+	for _, k := range []string{"indexer_head_count", "indexer_key_length", "indexer_top_k"} {
+		if _, ok := f.Result()["kv"].(map[string]any)[k]; ok {
+			t.Errorf("%s without an indexer", k)
+		}
 	}
 }

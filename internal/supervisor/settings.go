@@ -14,7 +14,7 @@ import (
 type Limits struct {
 	LogicalCores int // threads ≤ this
 	NLayer       int // gpu_layers ≤ NLayer+1, n_cpu_moe ≤ NLayer; 0 = unknown (schema cap 1024)
-	NCtxTrain    int // ctx ≤ min(NCtxTrain, 262144); 0 = unknown
+	NCtxTrain    int // ctx ≤ min(NCtxTrain, protocol.MaxCtx); 0 = unknown
 	// Model is true once the model's own header is read; NextN is then its draft layers (<arch>.nextn_predict_layers).
 	// Drafting ahead needs them: llama-server fails with "model doesn't contain MTP layers" otherwise.
 	Model bool
@@ -34,7 +34,7 @@ func CheckSettings(s protocol.Settings, lim Limits) *protocol.FieldError {
 	if s.Drafting() && lim.Model && lim.NextN <= 0 {
 		return &protocol.FieldError{Field: "draft", Msg: "this model has no draft layers"}
 	}
-	maxCtx := 262144
+	maxCtx := protocol.MaxCtx
 	if lim.NCtxTrain > 0 && lim.NCtxTrain < maxCtx {
 		maxCtx = lim.NCtxTrain
 	}

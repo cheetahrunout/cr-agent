@@ -194,6 +194,19 @@ func (s *Server) Name(id string) (string, bool) {
 	return s.ids.name(id)
 }
 
+// PerPerson is the context each person gets of a model this package reported, as the last look found it (it allows for a
+// cache the slots share): the relay's n_ctx in its /props answer (protocol 1.3 draft).
+func (s *Server) PerPerson(id string) (int, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, m := range s.last.Models {
+		if m.ModelID == id && m.Ctx > 0 {
+			return m.Ctx, true
+		}
+	}
+	return 0, false
+}
+
 // Last is the report of the last look at the server.
 func (s *Server) Last() protocol.ServerReport {
 	s.mu.Lock()

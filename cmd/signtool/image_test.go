@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,7 +20,7 @@ func TestSignAndVerifyImage(t *testing.T) {
 	key := sign.ThrowawayKey() // a test key, as every signing test here: never a real one
 	keys := reltest.Trusting(key)
 	first := t.TempDir()
-	if err := cmdImageRecord([]string{"-version", "0.2.9", "-digest", testDigest, "-out", first}); err != nil {
+	if err := cmdImageRecord(append([]string{"-version", "0.2.9", "-digest", testDigest, "-out", first}, testProgs(t)...)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := verifyImage(first, "", keys); err == nil {
@@ -37,14 +39,14 @@ func TestSignAndVerifyImage(t *testing.T) {
 
 	// The next image takes the previous sequence plus one, read from the published, verified record.
 	second := t.TempDir()
-	cmdImageRecord([]string{"-version", "0.3.0", "-digest", "sha256:" + strings.Repeat("3", 64), "-out", second})
+	cmdImageRecord(append([]string{"-version", "0.3.0", "-digest", "sha256:" + strings.Repeat("3", 64), "-out", second}, testProgs(t)...))
 	r, err = signImage(imageSignOptions{Dir: second, Prev: filepath.Join(first, imagerec.File)}, key, keys)
 	if err != nil || r.ReleaseSeq != 2 {
 		t.Fatalf("second: %+v %v", r, err)
 	}
 	// The same version again, neither -first nor -prev, a tampered previous record, an untrusted key.
 	again := t.TempDir()
-	cmdImageRecord([]string{"-version", "0.3.0", "-digest", "sha256:" + strings.Repeat("4", 64), "-out", again})
+	cmdImageRecord(append([]string{"-version", "0.3.0", "-digest", "sha256:" + strings.Repeat("4", 64), "-out", again}, testProgs(t)...))
 	if _, err := signImage(imageSignOptions{Dir: again, Prev: filepath.Join(second, imagerec.File)}, key, keys); err == nil {
 		t.Error("the same version signed twice")
 	}
@@ -54,7 +56,7 @@ func TestSignAndVerifyImage(t *testing.T) {
 	raw, _ := os.ReadFile(filepath.Join(second, imagerec.File))
 	os.WriteFile(filepath.Join(second, imagerec.File), bytes.Replace(raw, []byte(`"release_seq": 2`), []byte(`"release_seq": 900`), 1), 0o644)
 	third := t.TempDir()
-	cmdImageRecord([]string{"-version", "0.3.1", "-digest", "sha256:" + strings.Repeat("5", 64), "-out", third})
+	cmdImageRecord(append([]string{"-version", "0.3.1", "-digest", "sha256:" + strings.Repeat("5", 64), "-out", third}, testProgs(t)...))
 	if _, err := signImage(imageSignOptions{Dir: third, Prev: filepath.Join(second, imagerec.File)}, key, keys); err == nil {
 		t.Error("a tampered previous record was used")
 	}
@@ -76,7 +78,7 @@ func TestImageRecordNeedsADigest(t *testing.T) {
 		{"-version", "0.2.9", "-digest", "ghcr.io/cheetahrunout/cr-agent:0.2.9", "-out", t.TempDir()},
 		{"-version", "v0.2.9", "-digest", testDigest, "-out", t.TempDir()},
 	} {
-		if err := cmdImageRecord(args); err == nil {
+		if err := cmdImageRecord(append(args, testProgs(t)...)); err == nil {
 			t.Errorf("accepted %v", args)
 		}
 	}
@@ -88,3 +90,54 @@ func TestImageRecordNeedsADigest(t *testing.T) {
 		}
 	}
 }
+
+// testProgs writes two stand-in programs and returns the image-record flags that name them.
+func testProgs(t *testing.T) []string {
+	dir := t.TempDir()
+	a, e := filepath.Join(dir, "cragent"), filepath.Join(dir, "crengine")
+	os.WriteFile(a, []byte("the agent"), 0o755)
+	os.WriteFile(e, []byte("the runner"), 0o755)
+	return []string{"-cragent", a, "-crengine", e}
+}
+
+// image-record hashes the two programs into files (protocol 1.3 draft); sign-image refuses a record without them, and
+// verify-image checks the programs when given.
+func TestImageRecordFiles(t *testing.T) {
+	key := sign.ThrowawayKey()
+	keys := reltest.Trusting(key)
+	dir := t.TempDir()
+	progs := testProgs(t)
+	if err := cmdImageRecord(append([]string{"-version", "0.2.10", "-digest", testDigest, "-out", dir}, progs...)); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := os.ReadFile(filepath.Join(dir, imagerec.File))
+	r, err := imagerec.Parse(raw)
+	// sha256("the agent") and sha256("the runner")
+	if err != nil || len(r.Files) != 2 || r.Files[0].Path != "/usr/local/bin/cragent" || r.Files[1].Path != "/usr/local/bin/crengine" ||
+		r.Files[0].SHA256 != sha("the agent") || r.Files[1].SHA256 != sha("the runner") {
+		t.Fatalf("record %s %v", raw, err)
+	}
+	if _, err := signImage(imageSignOptions{Dir: dir, First: true}, key, keys); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := verifyImage(dir, testDigest, keys, progs[1], progs[3]); err != nil {
+		t.Fatalf("the same programs: %v", err)
+	}
+	other := filepath.Join(t.TempDir(), "cragent")
+	os.WriteFile(other, []byte("another agent"), 0o755)
+	if _, err := verifyImage(dir, testDigest, keys, other, progs[3]); err == nil {
+		t.Fatal("another program verified")
+	}
+	// No programs: image-record refuses; a record without files (0.2.9's) is not signed.
+	if err := cmdImageRecord([]string{"-version", "0.2.10", "-digest", testDigest, "-out", t.TempDir()}); err == nil {
+		t.Fatal("a record without its programs written")
+	}
+	old := t.TempDir()
+	r.Files = nil
+	os.WriteFile(filepath.Join(old, imagerec.File), imagerec.Marshal(r), 0o644)
+	if _, err := signImage(imageSignOptions{Dir: old, First: true}, key, keys); err == nil {
+		t.Fatal("a record without files signed")
+	}
+}
+
+func sha(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToString(h[:]) }

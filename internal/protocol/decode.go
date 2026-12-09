@@ -104,10 +104,13 @@ func (e *CmdError) Error() string {
 	return fmt.Sprintf("cmd %s: %s: %s", e.Op, e.Code, e.Msg)
 }
 
-// ReqError is a rejected request. The caller answers res.head 400 + res.end error when ID is valid.
+// ReqError is a rejected request. The caller answers res.head Status (400 when 0) + res.end error Code (invalid_request
+// when "") when ID is valid.
 type ReqError struct {
-	ID  string
-	Msg string
+	ID     string
+	Msg    string
+	Status int
+	Code   string
 }
 
 func (e *ReqError) Error() string { return "req: " + e.Msg }
@@ -219,8 +222,8 @@ func init() {
 // tighter, machine-specific bounds (logical cores, n_layer, n_ctx_train) on top.
 func (s *Settings) Validate() *FieldError {
 	switch {
-	case s.Ctx < 4096 || s.Ctx > 262144:
-		return &FieldError{"ctx", "must be 4096..262144"}
+	case s.Ctx < 4096 || s.Ctx > MaxCtx:
+		return &FieldError{"ctx", "must be 4096..1048576"}
 	case !s.GPULayers.IsSet():
 		return &FieldError{"gpu_layers", "required"}
 	case !s.GPULayers.All && (s.GPULayers.N < 0 || s.GPULayers.N > 1024):
@@ -481,6 +484,7 @@ type reqWire struct {
 	Stream    *bool     `json:"stream"`
 	Body      RawObject `json:"body"`
 	BodyParts *int      `json:"body_parts"`
+	Model     *string   `json:"model"`
 }
 
 func decodeReq(b []byte, h head) (Frame, error) {
@@ -495,14 +499,28 @@ func decodeReq(b []byte, h head) (Frame, error) {
 	switch {
 	case id == "":
 		return nil, &ReqError{Msg: "invalid id"}
-	case w.Path != PathChat && w.Path != PathModels && w.Path != PathHealth:
+	case w.Path != PathChat && w.Path != PathModels && w.Path != PathHealth && w.Path != PathProps:
 		return nil, &ReqError{ID: id, Msg: "path not allowed"}
 	case w.Stream == nil:
 		return nil, &ReqError{ID: id, Msg: "stream required"}
-	case w.BodyParts != nil && (*w.BodyParts < 1 || *w.BodyParts > 128):
+	case w.BodyParts != nil && *w.BodyParts > MaxBodyParts:
+		return nil, &ReqError{ID: id, Msg: "more than 128 body parts", Status: 413, Code: "request_too_large"}
+	case w.BodyParts != nil && *w.BodyParts < 1:
 		return nil, &ReqError{ID: id, Msg: "body_parts must be 1..128"}
+	case w.BodyParts != nil && w.Body != nil:
+		return nil, &ReqError{ID: id, Msg: "body and body_parts together"}
+	case w.Model != nil && w.Path != PathProps:
+		return nil, &ReqError{ID: id, Msg: "model is only for /props"}
+	case w.Model != nil && !ValidModelID(*w.Model):
+		return nil, &ReqError{ID: id, Msg: "invalid model id"}
+	case w.Path == PathProps && (w.Body != nil || w.BodyParts != nil):
+		return nil, &ReqError{ID: id, Msg: "/props takes no body"}
 	}
-	return &Req{Envelope: w.Envelope, ID: w.ID, Path: w.Path, Stream: *w.Stream, Body: w.Body, BodyParts: w.BodyParts}, nil
+	r := &Req{Envelope: w.Envelope, ID: w.ID, Path: w.Path, Stream: *w.Stream, Body: w.Body, BodyParts: w.BodyParts}
+	if w.Model != nil {
+		r.Model = *w.Model
+	}
+	return r, nil
 }
 
 // Encode serialises a frame, filling v and t.

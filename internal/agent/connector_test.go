@@ -237,7 +237,7 @@ func TestConnectorHelloAndStatus(t *testing.T) {
 		t.Fatal(err)
 	}
 	hello := f.(*protocol.Hello)
-	if hello.Proto != "1.1" || hello.Mode != "connector" || hello.Runtime != "container" || mustJSON(hello.Capabilities) != `["config"]` ||
+	if hello.Proto != "1.1" || hello.Mode != "connector" || hello.Runtime != "container" || mustJSON(hello.Capabilities) != `["config","chunked_bodies","thinking","props"]` ||
 		len(hello.Models) != 0 || hello.SettingsInUse != nil || len(hello.Hardware.Pools) != 0 || hello.Hardware.RAMMB != 0 || hello.Hardware.OS != "Linux" ||
 		hello.Engine != "loaded" || hello.ModelID != "qwen4-35b-a3b" || hello.Server == nil || hello.SupportedPre != nil {
 		t.Fatalf("hello %s", raw)

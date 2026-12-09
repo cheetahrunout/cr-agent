@@ -1,0 +1,9 @@
+services:
+  cr-agent:
+    image: ghcr.io/cheetahrunout/cr-agent:latest
+    command: ["run", "--no-tray"]
+    restart: unless-stopped
+    environment:
+      CR_SERVER: "llama-server:8080"      # host:port of your own server
+      CR_PAIR_CODE: "<pairing code>"      # used once
+    volumes: ["./cr-agent-state:/data"]

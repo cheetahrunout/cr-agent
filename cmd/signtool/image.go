@@ -5,10 +5,13 @@ package main
 // image-record; the owner signs it with sign-image, offline, as a release; verify-image checks it the way an agent does.
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 
@@ -38,17 +41,24 @@ func cmdImageRecord(args []string) error {
 	version := fs.String("version", "", "the release version, x.y.z")
 	digest := fs.String("digest", "", "the image's digest, sha256:<64 hex>, as docker reports it")
 	out := fs.String("out", "", "the folder to write image.json into")
+	agentFile := fs.String("cragent", "", "the agent program copied out of the built image (its /usr/local/bin/cragent)")
+	engineFile := fs.String("crengine", "", "the runner program copied out of the built image (its /usr/local/bin/crengine)")
 	fs.Parse(args)
-	if !release.ValidVersion(*version) || !imagerec.ValidDigest(*digest) || *out == "" {
-		return errors.New("image-record needs -version x.y.z, -digest sha256:<64 hex> and -out <folder>")
+	if !release.ValidVersion(*version) || !imagerec.ValidDigest(*digest) || *out == "" || *agentFile == "" || *engineFile == "" {
+		return errors.New("image-record needs -version x.y.z, -digest sha256:<64 hex>, -out <folder>, and -cragent and -crengine: " +
+			"the two programs copied out of the built image")
 	}
 	engines, err := lockEngines()
 	if err != nil {
 		return err
 	}
+	files, err := programFiles(*agentFile, *engineFile)
+	if err != nil {
+		return err
+	}
 	// release_seq is a placeholder: the signer sets it, as for a manifest (ruling B21).
 	r := &imagerec.Record{Kind: imagerec.Kind, Version: *version, ReleaseSeq: 1, Platform: imagerec.Platform, Image: imagerec.Image,
-		Digest: *digest, Engines: engines, Protocol: protocol.ProtoConnector}
+		Digest: *digest, Engines: engines, Protocol: protocol.ProtoConnector, Files: files}
 	if err := r.Validate(); err != nil {
 		return err
 	}
@@ -60,7 +70,37 @@ func cmdImageRecord(args []string) error {
 		return err
 	}
 	fmt.Printf("%s (unsigned): version %s, %s\n", path, r.Version, r.Digest)
+	for _, f := range r.Files {
+		fmt.Printf("  %s  %s\n", f.SHA256, f.Path)
+	}
 	return nil
+}
+
+// programFiles hashes the two programs copied out of the built image, under the paths the record names them by
+// (imagerec.Programs): a running agent hashes the same two files in its own container.
+func programFiles(agentFile, engineFile string) ([]imagerec.ProgramFile, error) {
+	var files []imagerec.ProgramFile
+	for i, f := range []string{agentFile, engineFile} {
+		sum, err := fileSHA256(f)
+		if err != nil {
+			return nil, err
+		}
+		files = append(files, imagerec.ProgramFile{Path: imagerec.Programs[i], SHA256: sum})
+	}
+	return files, nil
+}
+
+func fileSHA256(name string) (string, error) {
+	f, err := os.Open(name)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 type imageSignOptions struct {
@@ -122,6 +162,12 @@ func signImage(o imageSignOptions, key *sign.Key, keys []trust.Key) (*imagerec.R
 	}
 	if !sameEngines(r.Engines, engines) {
 		return nil, errors.New("the record's engine hashes are not this checkout's engine.lock. Nothing was signed")
+	}
+	// Agents from 0.2.10 judge a signed image by its programs (protocol 1.3 draft): a record without them is not signed.
+	for _, p := range imagerec.Programs {
+		if r.FileOf(p) == "" {
+			return nil, fmt.Errorf("the record names no hash for %s: write it again with image-record -cragent and -crengine. Nothing was signed", p)
+		}
 	}
 	prevSeq, prevVersion, err := previousImageSeq(o, keys)
 	if err != nil {
@@ -190,8 +236,9 @@ func cmdSignImage(args []string) error {
 	return nil
 }
 
-// verifyImage checks a signed record against a key list, the compiled-in lock and, when given, the digest that was built.
-func verifyImage(dir, digest string, keys []trust.Key) (*imagerec.Record, error) {
+// verifyImage checks a signed record against a key list, the compiled-in lock and, when given, the digest that was built
+// and the two programs copied out of the image (agentFile, engineFile: "" leaves them unchecked).
+func verifyImage(dir, digest string, keys []trust.Key, programs ...string) (*imagerec.Record, error) {
 	raw, err := os.ReadFile(filepath.Join(dir, imagerec.File))
 	if err != nil {
 		return nil, err
@@ -214,6 +261,18 @@ func verifyImage(dir, digest string, keys []trust.Key) (*imagerec.Record, error)
 	if !sameEngines(r.Engines, engines) {
 		return nil, errors.New("the record's engine hashes are not this checkout's engine.lock")
 	}
+	for i, f := range programs {
+		if f == "" || i >= len(imagerec.Programs) {
+			continue
+		}
+		sum, err := fileSHA256(f)
+		if err != nil {
+			return nil, err
+		}
+		if want := r.FileOf(imagerec.Programs[i]); want != sum {
+			return nil, fmt.Errorf("%s is %s, the record says %q", imagerec.Programs[i], sum, want)
+		}
+	}
 	return r, nil
 }
 
@@ -221,15 +280,24 @@ func cmdVerifyImage(args []string) error {
 	fs := flag.NewFlagSet("verify-image", flag.ExitOnError)
 	dir := fs.String("dir", "", "the folder with image.json and image.json.minisig")
 	digest := fs.String("digest", "", "optional: the digest that must be in the record")
+	agentFile := fs.String("cragent", "", "optional: the agent program copied out of the image, which must match the record")
+	engineFile := fs.String("crengine", "", "optional: the runner program copied out of the image, which must match the record")
 	fs.Parse(args)
 	if *dir == "" {
 		return errors.New("verify-image needs -dir")
 	}
-	r, err := verifyImage(*dir, *digest, trust.Keys())
+	r, err := verifyImage(*dir, *digest, trust.Keys(), *agentFile, *engineFile)
 	if err != nil {
 		return err
 	}
 	cmds := imagerec.CommandsToPull(r)
-	fmt.Printf("ok: image %s@%s, version %s, release_seq %d\nhosts move to it with %s in .env, then: %s, %s\n", r.Image, r.Digest, r.Version, r.ReleaseSeq, imagerec.EnvLine(r), cmds[0], cmds[1])
+	fmt.Printf("ok: image %s@%s, version %s, release_seq %d\n", r.Image, r.Digest, r.Version, r.ReleaseSeq)
+	if len(r.Files) == 0 {
+		fmt.Println("the record names no programs (a record before 0.2.10): an agent judges it by CR_IMAGE_DIGEST alone")
+	}
+	for _, f := range r.Files {
+		fmt.Printf("  %s  %s\n", f.SHA256, f.Path)
+	}
+	fmt.Printf("hosts move to it with: %s, %s (a compose file pinned by digest: %s in .env first)\n", cmds[0], cmds[1], imagerec.EnvLine(r))
 	return nil
 }

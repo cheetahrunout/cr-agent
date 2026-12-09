@@ -19,8 +19,10 @@ const Reserve = 512 << 20
 
 // Estimate is the breakdown of a load's GPU memory, in bytes.
 type Estimate struct {
-	Weights   int64
-	KV        int64
+	Weights int64
+	KV      int64
+	// Indexer is the lightning indexer's own key cache of a sparse-attention model (qwen4exp), beside KV (IndexerBytes).
+	Indexer   int64
 	Compute   int64
 	GPUBlocks int  // repeating blocks placed on the GPU
 	Output    bool // the output layer is on the GPU
@@ -31,7 +33,7 @@ type Estimate struct {
 }
 
 // Total is the sum.
-func (e Estimate) Total() int64 { return e.Weights + e.KV + e.Compute + e.Draft }
+func (e Estimate) Total() int64 { return e.Weights + e.KV + e.Indexer + e.Compute + e.Draft }
 
 // kvBytes is the size of one KV cache element.
 func kvBytes(kvType string) float64 {
@@ -96,9 +98,8 @@ func For(h *gguf.Header, sizes map[string]int64, s protocol.Settings) Estimate {
 	}
 
 	e.KV, e.Uncertain = kvCache(h, s, start)
-
-	// Compute buffer ≈ 256 MiB + 512 × n_vocab × 4 B.
-	e.Compute = 256<<20 + 512*h.NVocab*4
+	e.Indexer = IndexerBytes(h, s, start)
+	e.Compute = ComputeBytes(h, s)
 	if s.Drafting() {
 		e.Draft = DraftBytes(h, s)
 	}
@@ -132,6 +133,15 @@ func DraftBytes(h *gguf.Header, s protocol.Settings) int64 {
 		n += int64(float64(heads*(k+v)) * kvBytes(s.KVType) * float64(s.Ctx))
 	} else {
 		n += int64(float64(2*h.EmbeddingLength) * kvBytes(s.KVType) * float64(s.Ctx)) // the unknown-layout width
+	}
+	// A sparse-attention model's draft layer has its indexer too, and its cache (b13056: filter_idx il >= n_layer() in the
+	// draft context).
+	if a, ok := indexerArchs[h.Arch]; ok && h.IndexerKeyLength > 0 {
+		width := h.IndexerKeyLength
+		if h.CompressRatio > 0 {
+			width *= a.kpoolRow
+		}
+		n += int64(float64(width) * kvBytes(s.KVType) * float64(s.Ctx))
 	}
 	return n
 }
@@ -182,6 +192,8 @@ func RAMFor(h *gguf.Header, sizes map[string]int64, s protocol.Settings) (bytes 
 	}
 	all, uncertain := kvCache(h, s, 0)
 	gpu, _ := kvCache(h, s, min(start, nLayer))
+	all += IndexerBytes(h, s, 0)
+	gpu += IndexerBytes(h, s, min(start, nLayer))
 	return bytes + max(0, all-gpu), uncertain
 }
 
@@ -242,7 +254,7 @@ func kvCache(h *gguf.Header, s protocol.Settings, start int) (bytes int64, uncer
 		return int64(perBlock * float64(nLayer-start)), true
 	}
 	var total float64
-	for i := start; i < nLayer; i++ {
+	for i := start; i < mainLayers(h); i++ {
 		if isRecurrent(h, i) {
 			continue
 		}

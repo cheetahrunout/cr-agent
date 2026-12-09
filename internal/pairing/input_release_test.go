@@ -37,3 +37,15 @@ func TestParseInputRelease(t *testing.T) {
 		t.Error("bare code accepted for a local hub in a release build")
 	}
 }
+
+// The hub's compose files fill CR_PAIR_CODE with the whole pairing string (issue #6's file had one), which pairFromVariable
+// passes to ParseInput as it is: the hub and the code both come out of it.
+func TestParseInputPairingStringFromCompose(t *testing.T) {
+	hub, code, err := ParseInput("https://cr-ai.apps.grovestreet.zip/agent#VB17-Z39E-6K", prod)
+	if err != nil || hub != prod || code != "VB17Z39E6K" {
+		t.Fatalf("%q %q %v", hub, code, err)
+	}
+	if _, code, err := ParseInput("  https://cr-ai.apps.grovestreet.zip/agent#vb17z39e6k\n", prod); err != nil || code != "VB17Z39E6K" {
+		t.Fatalf("with white space and lower case: %q %v", code, err)
+	}
+}

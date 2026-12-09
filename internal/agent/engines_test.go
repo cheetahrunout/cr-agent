@@ -23,7 +23,7 @@ func TestEnginesInHelloAndLoad(t *testing.T) {
 	}
 	h.send(`{"v":1,"t":"welcome","proto":"1.1","mode":"normal","ping_interval_s":25,"limits":{}}`)
 	got := a.Hello().Engines
-	if got[0].ID != "llama" || got[0].State != "ready" || !got[0].Drafting || fmt.Sprint(got[0].KVTypes) != "[f16 q8_0]" {
+	if got[0].ID != "llama" || got[0].State != "ready" || !got[0].Drafting || fmt.Sprint(got[0].KVTypes) != "[f16 q8_0]" || got[0].CtxMax != 1048576 {
 		t.Fatalf("llama entry %+v", got[0])
 	}
 	if runtime.GOOS == "windows" {

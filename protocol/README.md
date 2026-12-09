@@ -25,7 +25,7 @@ The design and the reasons are in the hub repository's `PLAN.md` (§10 and rulin
 - Long jobs (downloads, inspects, pending approvals, loads) are **agent-owned and keyed by `model_id`**: they survive a dropped
   socket, `hello` lists them in `jobs[]`, their progress travels in `status` frames, and a repeated `download` for the same
   `model_id` attaches to the running job.
-- Frames ≤ 256 KiB; hard `maxPayload` 1 MiB on both sides. Larger request bodies are split into `req.body` parts with `seq`,
+- Frames ≤ 256 KiB; hard `maxPayload` 1 MiB on both sides. Larger request bodies (to an agent with `chunked_bodies`) are split into `req.body` parts with `seq`,
   reassembled in order, interleaved with other traffic.
 
 ## Decoder rule (ruling B2)
@@ -91,6 +91,34 @@ Additive and optional; the agent still says `proto` 1.0 in a managed `hello` (a 
 - `status.engine_id` names the engine of the loaded or loading model; a load's `cmd.done` result gains `engine` and
   `engine_version`. `cmd.err.code` gains `engine_unavailable` (field `engine`): the engine asked for is not ready here.
 
+## Larger requests, thinking, /props and the image (1.3 draft, agent 0.2.10)
+
+Additive; each behaviour is gated by a capability in `hello` (`docs/protocol-1.3-draft.md` in the hub repository). The
+agent's `proto` strings do not change.
+
+- `chunked_bodies`: a body over 192 KiB comes as `req` with `body_parts` N (1..128) and no `body`, then N `req.body` frames,
+  `seq` 0..N-1, `data` the base64 of consecutive slices of the UTF-8 JSON body (each at most 144 KiB). The agent ends the
+  request with `res.end` error and frees what it held for a part out of order (400 `invalid_request`), a part again (400),
+  a part missing 30 s after the `req` (400), not base64 (400), more than 8 MiB decoded (413 `request_too_large`), or a `req`
+  naming more than 128 parts (413, from the decoder); a `cancel` or a lost socket mid-way ends it as `cancelled`. At most 8
+  bodies are assembled at once (a further one: 503 `machine_busy`), so at most 64 MiB of parts are held. Then the same checks
+  as an inline body. `body` with `body_parts`, and `model` on any path but `/props`, are refused by the decoder.
+- The limits, the same on both sides: a request body at most 8 MiB and 2,000 messages (ruling B7 as changed).
+- `thinking`: the body field list gains `chat_template_kwargs` (an object of at most 4 KiB as compact JSON, values booleans,
+  numbers or strings of at most 256 characters) and `reasoning_effort` (`[a-z]{0,16}`; empty is left out), passed to the
+  engine. llama.cpp b13056 honours both itself; a level the loaded template rejects (its `chat_template_caps`) becomes the
+  nearest level it renders, and on Strata a word Strata does not know is left out, so a valid value never fails a request.
+- `props`: the path enum gains `/props` (no body), and `req` an optional `model` (a model id) used only with it. The answer is
+  only `{chat_template (at most 128 KiB, cut on a character), chat_template_truncated, n_ctx (per person), modalities:
+  {vision}, model_alias (the hub's model id)}`, from the engine's `/props` or a connector server's
+  `/props?model=<its name>&autoload=false`; 404 (with `res.end` done) when the model is not loaded or the engine has no
+  `/props` (Strata).
+- `hello.engines[llama].ctx_max` is 1,048,576 from agent 0.2.10 (262,144 before); `settings.ctx` takes 4096..1,048,576, and
+  llama.cpp loads up to min(n_ctx_train, 1,048,576). Strata's packs keep their own `ctx_max`.
+- `hello.image.digest` is optional: the record's digest when the agent's own programs match the `files` of the signed image
+  record of its version, else absent; `verified` says which. The hub goes first: it must accept an `image` without a digest
+  before an agent that sends one is released.
+
 ## Connector mode (proto 1.1, ruling B88)
 
 A connector is an agent beside its host's own llama.cpp `llama-server` (any hardware, the host's own flags). It supervises no
@@ -101,7 +129,7 @@ server's address, and its API key never leaves the agent except to that address.
 - `hello` and `status` gain optional `mode` (`managed` | `connector`), `runtime` (`native` | `container`) and `server`
   (`reachable`, `router`, `slots` 1..64, `build`?, up to 64 `models` of `{model_id, state: loaded|loading|unloaded|failed, ctx, vision}`).
   `ctx` is the context of one slot, what each person gets. A 1.0 agent sends none of them and is a managed machine.
-- A connector's `hello` says `proto: "1.1"`, `mode: "connector"`, `capabilities: ["config"]`, `models: []`, no
+- A connector's `hello` says `proto: "1.1"`, `mode: "connector"`, `capabilities: ["config"]` (from 0.2.10 also `chunked_bodies`, `thinking`, `props`), `models: []`, no
   `settings_in_use`, empty hardware pools and zero RAM (the OS string stays). `engine` and `model_id` name the model the server
   has loaded: `loaded` when exactly one is, `loading` while one loads, else `unloaded`; they agree with `server.models`.
 - The hub reads the mode from `hello` only; a `status` carrying `server` replaces the report. The agent polls its server every
@@ -128,7 +156,7 @@ server's address, and its API key never leaves the agent except to that address.
 | A→G | `status` | `engine, model_id?, jobs[], local_pause, sleeping?, settings_in_use?, server?` |
 | G→A | `cmd` | `id, op, args` — `op` ∈ `download, inspect, load, unload, pause, resume, cancel, delete, update, config` |
 | A→G | `cmd.ack` / `cmd.progress` / `cmd.done` / `cmd.err` | `id`, plus `pct, bytes` / `result` / `code, message, field?` |
-| G→A | `req` | `id, path ∈ {/v1/chat/completions, /v1/models, /health}, stream, body` or `body_parts` |
+| G→A | `req` | `id, path ∈ {/v1/chat/completions, /v1/models, /health, /props}, stream, body` or `body_parts`, `model` (only `/props`) |
 | G→A | `req.body` | `id, seq, data` |
 | A→G | `res.head` | `id, status, ctype` |
 | A→G | `res.data` | `id, d:[…raw SSE data payloads or one body…]` |

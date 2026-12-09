@@ -67,3 +67,42 @@ A confident estimate that does not fit is refused. An estimate on the fallback d
 A real out-of-memory load ends as an engine error with `insufficient_vram`, the code of the pre-load check, in 6.7 s (Qwen3.6Q6_K with the job's memory capped at 2 GiB: exit code 1, `cudaMalloc failed: out of memory`, and the GPU back at rest).
 
 **A full GPU does not cause that on this driver.** With another engine holding 21 GB, Qwen3.6Q6_K (28 GB) still loaded, in 41 s against about 10 s, far past the card's 32,607 MiB: the driver spills to system memory. So a load the check lets through can succeed and run slowly, not fail. The job's memory cap (RAM minus 4 GiB) is then what bounds it. Speed in that state was not measured. On other drivers or settings this may fail instead.
+
+## Long contexts and Qwen4's lightning indexer (2026-12-09, agent 0.2.10)
+
+The owner found the context stuck at 262,144 and the check too low for Qwen4-35B-A3B. Measured on b13056 with Qwen4-35B-A3B
+UD-Q4_K_XL (2 parts, read in place), all on the RTX 5090, `-np 1 -no-kvu -fa on --fit off`, the agent's other flags, the
+engine's own buffer sizes from its log (`-lv 4`) and the card's rise over idle (1,280 to 1,294 MiB) 2 s after it was ready:
+
+| Cache | Context | Main KV | Indexer cache | Recurrent | Compute (CUDA0) | Buffers | Card | Estimate + reserve |
+|---|---|---|---|---|---|---|---|---|
+| f16 | 262,144 | 5,120 | 1,280 | 63 | 544 | 29,731 | 30,228 | 30,970 (1.025) |
+| q8_0 | 262,144 | 2,720 | 680 | 63 | 1,072 | 27,259 | 27,763 | 28,482 (1.026) |
+| q8_0 | 524,288 | 5,440 | 1,360 | 63 | 2,072 | 31,659 | 30,237 (spilled) | 32,906: refused on this card |
+| f16 | 1,048,576 | 20,480 | 5,120 | 63 | 2,014 | 50,401 | spilled (the coordinator's run) | 51,706: refused |
+
+Buffers is the model's 22,724 MiB plus the columns; the estimate counts 23,290 MiB of weights (its draft block, 566 MiB, which
+the engine leaves unused without drafting). At 524,288 tokens with q8_0 the buffers are larger than the card's free memory:
+Windows put the rest in shared system memory, so the card's rise is lower than the buffers and the load "worked" far too
+slowly. The new check refuses it.
+
+What the check got wrong before (the owner's agent logged need 24,004 MiB for a load the engine took 30 GB for):
+
+- **The indexer cache was not counted.** b13056 gives qwen4exp (and kimi-k31) a `llama_memory_hybrid_idx`: beside the KV
+  cache, a K-only cache of one head of `attention.indexer.key_length` values, twice that when the model pools keys
+  (`attention.compress_ratios`, qwen4exp's raw and pooled key side by side), on each attention block, in the `-ctk` type:
+  10 × 256 × 2 B × 262,144 = 1,280 MiB with f16, and 680 MiB with q8_0 (measured: it follows the cache type).
+  `fit.IndexerBytes`.
+- **The draft block's cache was counted.** The 41st block of Qwen4 is its draft layer, flagged as attention in
+  `recurrent_layers`; b13056's filters for hybrid models leave it out of the main context (`il < n_layer()`), so the main KV
+  is 10 blocks, 5,120 MiB at 262,144 with f16 (it was 5,632). Drafting ahead's own context counts it, with its indexer
+  (`fit.DraftBytes`).
+- **The compute buffer grows with the context.** It is now 256 MiB plus the larger of the output term (512 × n_vocab × 4 B)
+  and n_ubatch × 2 B per token of context, twice that with an indexer and twice again with a q8_0 cache: 768, 1,280, 2,304
+  and 2,304 MiB for the four rows, against 544, 1,072, 2,072 and 2,014 measured. The models of the table above are
+  unchanged: their contexts are small enough that the output term wins (`TestFitAgainstTheRealEngine` gave the same ratios
+  on 2026-12-09).
+- The recurrent state (63 MiB) is not counted; the estimate stays above the engine's buffers by 657 to 739 MiB.
+
+`TestQwen4AgainstTheEngine` (`internal/fit`) holds these numbers. The context cap is now min(n_ctx_train, 1,048,576) for
+llama.cpp, so this check is what stops a context that does not fit.

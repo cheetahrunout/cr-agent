@@ -441,7 +441,29 @@ const (
 	PathChat   = "/v1/chat/completions"
 	PathModels = "/v1/models"
 	PathHealth = "/health"
+	// PathProps is GET /props (protocol 1.3 draft, capability props): a filtered answer from the engine's or the host's server's
+	// /props, for the model req.model names.
+	PathProps = "/props"
 )
+
+// Capabilities of protocol 1.3 (draft, docs/protocol-1.3-draft.md in the hub repository).
+const (
+	CapChunkedBodies = "chunked_bodies" // req.body parts are assembled (bodies up to MaxBody)
+	CapThinking      = "thinking"       // chat_template_kwargs and reasoning_effort are taken
+	CapProps         = "props"          // /props is a request path
+)
+
+// Request limits of protocol 1.3 (ruling B7 as the 1.3 draft changes it), the same on both sides.
+const (
+	MaxBody      = 8 << 20 // a request body, inline or assembled from parts
+	MaxMessages  = 2000    // messages in a chat body
+	MaxBodyParts = 128     // req.body parts of one request
+)
+
+// MaxCtx is the largest context a load may ask for (ruling B5 as raised for agent 0.2.10): llama.cpp takes up to
+// min(n_ctx_train, MaxCtx), and the pre-load check stops a context that does not fit. Strata's packs keep their own ctx_max
+// (at most 262,144). hello.engines says each engine's ctx_max; an older agent said 262,144 for llama.
+const MaxCtx = 1 << 20
 
 // Req is a request to relay to the local engine. Body is kept raw; the relay re-whitelists it (ruling B7).
 type Req struct {
@@ -451,6 +473,8 @@ type Req struct {
 	Stream    bool      `json:"stream"`
 	Body      RawObject `json:"body,omitempty"`
 	BodyParts *int      `json:"body_parts,omitempty"`
+	// Model is the hub's id of the model a /props request is about (protocol 1.3 draft); absent on every other path.
+	Model string `json:"model,omitempty"`
 }
 
 // ReqBody is one part of a chunked request body.

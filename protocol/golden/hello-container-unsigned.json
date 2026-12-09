@@ -1,0 +1,25 @@
+{
+  "v": 1, "t": "hello",
+  "agent_version": "0.2.10", "proto": "1.1", "platform": "linux-amd64", "backend": "cuda",
+  "capabilities": ["config", "inspect", "parallel", "engines", "chunked_bodies", "thinking", "props"],
+  "supported_archs": ["llama", "qwen3", "qwen35moe", "gemma3"],
+  "supported_pre_tokenizers": ["default", "llama-bpe", "qwen2", "qwen35"],
+  "llama_tag": "b13056",
+  "hardware": {
+    "pools": [
+      { "id": "gpu0", "kind": "dedicated", "name": "NVIDIA GeForce RTX 5090", "total_mb": 32607, "free_mb": 30474, "backend": "cuda" },
+      { "id": "host", "kind": "host", "total_mb": 30867, "free_mb": 28320 }
+    ],
+    "cpu": { "name": "AMD Ryzen 7 9800X3D 8-Core Processor", "physical": 8, "logical": 16 },
+    "ram_mb": 30867, "disk_free_mb": 915000, "disk_total_mb": 1031000,
+    "os": "Linux 6.18.33.2-microsoft-standard-WSL2", "driver": "621.14"
+  },
+  "engine": "unloaded",
+  "models": [],
+  "jobs": [],
+  "inflight": [],
+  "local_pause": false,
+  "hf_token": "absent",
+  "runtime": "container",
+  "image": { "version": "0.2.10", "verified": false }
+}

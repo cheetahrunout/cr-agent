@@ -34,25 +34,84 @@ user, filters the engine's log as on Windows, and the runner itself refuses any 
 
 ## Start it
 
-1. Put `compose.yaml` from the repository in a folder of its own.
-2. Beside it, make a file named `.env` with one line, the image's digest from the release notes:
-   `CR_IMAGE_DIGEST=sha256:…`. The compose file pins the image by that digest, never by a tag, because a tag can be moved.
-3. In the hub, choose *Add a machine*, type the machine's name, and copy the code. Then, within 10 minutes:
+1. Put `compose.minimal.yaml` from the repository in a folder of its own, as `compose.yaml`:
+
+   ```yaml
+   services:
+     agent:
+       image: ghcr.io/cheetahrunout/cr-agent:latest
+       command: ["run", "--no-tray", "--models-dir", "/models"]
+       restart: unless-stopped
+       environment:
+         CR_PAIR_CODE: "<pairing code>"
+       volumes: ["./cr-agent-state:/data", "./models:/models", "cr-run:/run/cr"]
+       depends_on: [engine]
+     engine:
+       image: ghcr.io/cheetahrunout/cr-agent:latest
+       entrypoint: ["/usr/local/bin/crengine"]
+       restart: unless-stopped
+       network_mode: none
+       read_only: true
+       cap_drop: [ALL]
+       security_opt: ["no-new-privileges:true"]
+       user: "65532"
+       gpus: all
+       volumes: ["./models:/models:ro", "cr-run:/run/cr"]
+   volumes:
+     cr-run:      # the two programs' sockets: a Unix socket does not work in a folder shared from Windows
+   ```
+
+2. In the hub, choose *Add a machine*, type the machine's name, and put the code it shows in place of `<pairing code>`
+   (the hub's setup page shows this file with the code filled in). Then, within 10 minutes:
 
    ```sh
-   CR_PAIR_CODE=K7M2-9QWD-X3 docker compose up -d
+   docker compose up -d
    docker compose exec agent cragent status
    ```
 
-   (In PowerShell: `$env:CR_PAIR_CODE="K7M2-9QWD-X3"; docker compose up -d`.)
+That is all: no `.env`, no digest, no `user:` line. The agent keeps its state in `./cr-agent-state` and its models in
+`./models`, plain folders beside the file. Docker makes them, owned by root; the agent starts as root only to give them to
+its own user (65532) and then drops to that user for good, with every capability cleared and no new privileges, before it
+does anything else (*How the agent starts*, below). The engine runs as 65532 from the start, with no network, no capability
+and a read-only root, as before.
 
-The code is used once. The agent keeps its machine key in the state volume, as a file only its user can read; after that the
-variable is ignored and you can leave it out. A code the hub refuses leaves the agent running and unpaired, and its log and
-`cragent status` say so: get a new code and run `docker compose exec agent cragent pair <code>`.
+The code is used once. The agent keeps its machine key in `./cr-agent-state`, as a file only its user can read; after that
+the variable is ignored and you can leave it out. A code the hub refuses leaves the agent running and unpaired, and its log
+and `cragent status` say so: get a new code and run `docker compose exec agent cragent pair <code>`.
 
 Without a code the agent starts unpaired and waits; `cragent status` says `Not paired`.
 
-`docker compose logs agent` shows the agent's log; it is also in the state volume under `logs/`.
+`docker compose logs agent` shows the agent's log; it is also in `./cr-agent-state/logs/`.
+
+**On Docker Desktop**, keep this folder on the Linux side (in your WSL distribution, such as `\wsl$\Ubuntu\home\you\cr`),
+not on drive C:: models read from a Windows folder load 15 to 20 times slower (below, *Models*). The socket volume `cr-run`
+is a named volume for the same reason: a Unix socket does not work in a folder shared from Windows.
+
+### The locked-down file, for those who want more
+
+`compose.yaml` in the repository is the earlier, stricter form: both services with a read-only root and no capability from the
+start (`user: "65532"`, `cap_drop: [ALL]`, `no-new-privileges`), named volumes, the image pinned by its digest in a `.env`
+beside it (`CR_IMAGE_DIGEST=sha256:…`), a health check and an optional Hugging Face token secret. It keeps working as it did:
+a compose file that sets `user:` starts the agent as that user, and the first step has nothing to do. With it, start with
+`CR_PAIR_CODE=K7M2-9QWD-X3 docker compose up -d` (in PowerShell: `$env:CR_PAIR_CODE="K7M2-9QWD-X3"; docker compose up -d`).
+
+### How the agent starts
+
+The image has no `USER`: the agent starts as root, with the capabilities Docker gives every container. Its first step, before
+it reads a setting or opens a socket, and also before `cragent status` and every other command run with `docker compose
+exec`:
+
+1. gives `/data` and `/run/cr`, and every file and folder in them, to 65532 where root owns them, and the folder `/models`
+   itself (not the files in it); it never follows a link, stays on that volume, and leaves files of other users and files
+   with several hard links alone;
+2. empties the capability bounding set, sets `no_new_privs`, drops every supplementary group, and becomes 65532 (user, group,
+   saved and effective ids) on every thread, which clears the permitted and effective capabilities; it clears the
+   inheritable and ambient ones too;
+3. reads its own `/proc/self/task/*/status` and stops, starting nothing, unless every thread is 65532 with no capability and
+   `NoNewPrivs: 1`.
+
+It needs only `CHOWN`, `SETUID` and `SETGID` for this (and `SETPCAP` to empty the bounding set; without it the bounding set
+stays as Docker set it, which no exec can use after `no_new_privs`). The engine's runner refuses to run as root at all.
 
 ## Approvals and everything the tray does
 
@@ -87,16 +146,18 @@ to the hub and never into the engine container.
 
 ## Models
 
-Models live in the named volume `models`, never in a folder of your PC mounted into the container: on Docker Desktop a
-Windows folder makes every load 15 to 20 times slower (90 to 112 s against 6 s for an 18 GB model, measured), and its pages
-count against the VM's memory.
+With the minimal file, models live in `./models` beside it. On Linux that folder is as fast as any. On Docker Desktop, a
+folder on drive C: makes every load 15 to 20 times slower (90 to 112 s against 6 s for an 18 GB model, measured) and its pages
+count against the VM's memory: keep the folder on the Linux side, or use `compose.yaml`, whose models are in the named volume
+`models`.
 
-Models the hub asks for are downloaded into the volume by the agent. To add a GGUF file you already have, copy it into the
-volume and add it:
+Models the hub asks for are downloaded there by the agent. To add a GGUF file you already have, copy it into `./models` (with
+the locked-down file, into the volume) and add it:
 
 ```sh
+cp /path/to/your-model.gguf ./models/          # the minimal file
 docker run --rm -v cr-agent_models:/models -v /path/to/your/files:/src:ro --user 65532 --entrypoint cp \
-  ghcr.io/cheetahrunout/cr-agent@sha256:… /src/your-model.gguf /models/
+  ghcr.io/cheetahrunout/cr-agent:latest /src/your-model.gguf /models/      # compose.yaml's volume
 docker compose exec agent cragent models scan
 docker compose exec agent cragent models add your-model.gguf
 ```
@@ -105,23 +166,28 @@ Adding checks the file and hashes it once; the hub then lists it for this machin
 
 ## Updating
 
-A container never updates itself. Once a day, and at every start, the running agent fetches the signed image record
+A container never updates itself. The image is published under two tags, `:<version>` and `:latest`, both on the digest the
+signed record of that version names. Once a day, and at every start, the running agent fetches the signed image record
 (`image.json`) of the newest release from the same GitHub releases the Windows agent updates from, and checks its signature
 with the release key compiled into it. The hub has no part in this. When a newer image is published, `cragent status` shows
-its version and digest, the line to write in the `.env` beside `compose.yaml`, and the two commands that move to it:
+its version and digest and the two commands that move to it:
 
 ```sh
-# in .env: CR_IMAGE_DIGEST=sha256:<new digest>
 docker compose pull
 docker compose up -d
 ```
 
+(With `compose.yaml`, which pins the image by digest, first write the new digest in the `.env`: `cragent status` shows the
+line.)
+
 The hub's *Update* button is not offered for a container host; if an older hub sends the update anyway, the agent answers
 *update by host*: you pull the new image, and nothing is changed by the hub.
 
-`cragent status` also says whether the image you run is a signed one: the agent compares the digest your `.env` names with
-the signed record of its own version. It cannot see its own image from inside the container, so this checks your compose
-file's pin, and Docker checks that what it runs is the image of that digest.
+`cragent status`, the log and `hello.image.verified` also say whether the image you run is a signed one. At start the agent
+hashes its own two programs, `/usr/local/bin/cragent` and `/usr/local/bin/crengine`, and compares them with the files of the
+signed record of its own version: equal is a signed image, and the hub is told the record's digest; different, or no record,
+is not. No digest from you is needed; `CR_IMAGE_DIGEST` is still read when given (for a record of 0.2.9, which names no
+files, and to warn when it names another digest than the record).
 
 ## What the container cannot do
 
@@ -158,21 +224,24 @@ Windows agent for a large model. But it is the weaker choice there, and the Wind
 
 The owner builds the image on their own PC, from the reviewed checkout (`scripts/build-image.ps1`): the two llama.cpp Linux
 archives are checked against `engine.lock` before Docker sees them and again inside the build, Microsoft Defender scans
-everything the image packs, and the bases are pinned by digest. The script writes `image.json` with the image's digest; the
-owner signs it with the release key, offline, as a release (`signtool sign-image`), checks it (`signtool verify-image`),
-pushes the image and publishes the record beside the release. Nothing is signed by CI.
+everything the image packs, and the bases are pinned by digest. The script tags the image `:<version>` and `:latest` on the
+owner's PC only, copies the two programs out of the built image, and writes `image.json` with the image's digest and the
+programs' SHA-256; the owner signs it with the release key, offline, as a release (`signtool sign-image`, which refuses a
+record without the programs), checks it (`signtool verify-image`, which can hash the copied programs again), pushes both tags
+and publishes the record beside the release. Nothing is signed by CI.
 
 The record (`image.json`):
 
 ```json
-{ "kind": "cr-agent-image", "version": "0.2.9", "release_seq": 1, "platform": "linux-amd64",
+{ "kind": "cr-agent-image", "version": "0.2.10", "release_seq": 2, "platform": "linux-amd64",
   "image": "ghcr.io/cheetahrunout/cr-agent", "digest": "sha256:…",
   "engines": [ { "id": "llama", "tag": "b13056", "sha256": ["b89d95db…", "3641ea2a…"] } ],
-  "protocol": "1.1" }
+  "protocol": "1.1",
+  "files": [ { "path": "/usr/local/bin/cragent", "sha256": "…" }, { "path": "/usr/local/bin/crengine", "sha256": "…" } ] }
 ```
 
 signed in the minisign form of a release manifest, `image.json.minisig`, with the trusted comment
-`product=cr-agent-image version=<version> release_seq=<n>`.
+`product=cr-agent-image version=<version> release_seq=<n>`. A record of 0.2.9 has no `files` and stays valid.
 
 ## What was proven on the owner's PC (2026-12-08)
 
@@ -221,3 +290,39 @@ The decoy logged no request in a minute of the agent's polling, and logged the o
 a container host (the Docker tab, the download page's compose file, the machine page), a verified image record (none is
 signed or published yet), the hub's handling of `hello.image`. Also not tried: plain Linux with the NVIDIA Container Toolkit
 (the first real Linux host is the check that matters most), sleep and wake, two cards, gated downloads with a token.
+
+## What was proven on the owner's PC (2026-12-09, agent 0.2.10)
+
+Docker Desktop (engine 29.7.2, WSL 2), RTX 5090, driver 621.14. The image built with `scripts/build-image.ps1 -Version 0.2.10`
+from a scratch clone holding the uncommitted 0.2.10 work (the script builds only a committed checkout), never pushed: the
+engine archives matched `engine.lock`, Defender scanned 71 files and flagged nothing, the image was tagged
+`ghcr.io/cheetahrunout/cr-agent:0.2.10` and `:latest` on the PC only, and `image.json` was written with its digest and the
+SHA-256 of the two programs copied out of the image. `sha256sum` of `/usr/local/bin/cragent` and `/usr/local/bin/crengine`
+in a running container gave the same two values.
+
+**The connector, from `compose.connector.minimal.yaml` unchanged** (in a folder on drive C:, beside `llama-server` from
+`ghcr.io/ggml-org/llama.cpp:server-cuda` with SmolLM2 360M on the GPU, `-c 8192 -np 2`; a second file added only that server
+and an empty `CR_PAIR_CODE`, so no hub was asked): Docker made `./cr-agent-state`, owned by root inside; the agent's first
+line was `cragent: /data: 1 entries owned by root given to 65532`; it wrote its state there (mode 0600 files, 0700 folders,
+all 65532). `/proc/1/status` of the agent: `Uid 65532 65532 65532 65532`, `Groups` empty, `CapInh`, `CapPrm`, `CapEff`,
+`CapBnd` and `CapAmb` all `0000000000000000`, `NoNewPrivs 1`. `docker compose exec cr-agent cragent status` (run as root by
+Docker, dropped first) said `Relaying to your own server at llama-server:8080 (it answers)`, one model, 2 slots, `smollm2-360m-q8_0
+loaded, 4096 context per person`, and `NOT a signed image of version 0.2.10: no signed image record of version 0.2.10 has
+been found` (none is published). With `user: "65532"` added the agent ran as before (no first step; Docker's bounding set and
+`NoNewPrivs 0`, as 0.2.9); with `user: "0"` it dropped as without the line. State made by an earlier run as root (every file
+chowned to 0 by hand, one new file of mode 0600) was taken over at the next start: `8 entries owned by root given to 65532`.
+
+**The full host, from `compose.minimal.yaml`** with the debug image of the same code in both services (a second file set the
+image, an empty `CR_PAIR_CODE` and the debug build's local hub): `./cr-agent-state` and `./models` made by Docker and given
+to 65532 by the first step; the agent dropped as above; `cragent status` read the driver through the runner; SmolLM2 copied
+into `./models` was added with `cragent models add`. `fakehub -scenario container` run in the agent container as 65532, then
+`cragent pair K7M2-9QWD-X3`: hello `image {"verified":false,"version":"0.2.10"}` (no digest: not a signed image), load done
+in 4.5 s through the runner on the GPU, a streamed chat (first payload 59 ms, 116 payloads), a cancel answered `cancelled` in
+2 ms, `update_by_host`, unload, `PASS`. The engine container unchanged: `crengine` as 65532, every capability set empty,
+`NoNewPrivs 1`, only `lo`, `/models` and the root read-only, `network=none readonly=true capdrop=[ALL]
+secopt=[no-new-privileges:true] user=65532`.
+
+**The socket volume.** A form without the named volume worked on Docker Desktop: the engine with an anonymous volume at
+`/run/cr` and the agent with `volumes_from: [engine]` (the agent's own `./models` bind then wins over the engine's read-only
+one). It is not used: the hub's setup page already shows the file with `cr-run`, an anonymous volume is left behind by
+every `docker compose down` without `-v`, and it was not run on a Linux host.

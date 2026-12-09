@@ -62,7 +62,12 @@ RUN ln -s libgomp.so.1.0.0 /usr/lib/x86_64-linux-gnu/libgomp.so.1 && ldconfig \
  && mkdir -p /run/cr /data /models \
  && chown 65532:65532 /run/cr /data /models && chmod 0700 /run/cr /data && chmod 0755 /models
 ENV CRAGENT_HOME=/data CR_RUNTIME=container CR_SOCKET_DIR=/run/cr LANG=C.UTF-8
-USER 65532:65532
+# No USER (protocol 1.3 draft, section 4): the agent starts as root so that a plain folder, which Docker makes owned by root,
+# works as /data without a user: line. Its first step, before anything else runs, gives /data and /run/cr (and the model
+# folder itself) to 65532 where root owns them, then drops to 65532 for good: no group but its own, every capability cleared,
+# no_new_privs set (internal/container/root_linux.go). It needs only CHOWN, SETUID and SETGID for that, which Docker's
+# defaults include. A compose file that sets user: itself starts it as that user, and the step does nothing. The engine
+# service's runner refuses root: its compose service sets user: "65532" and drops every capability.
 WORKDIR /data
 ENTRYPOINT ["/usr/local/bin/cragent"]
 CMD ["run", "--no-tray", "--models-dir", "/models"]

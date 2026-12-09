@@ -106,7 +106,13 @@ func TestPipeSecurity(t *testing.T) {
 	}
 	u, _ := windows.GetCurrentProcessToken().GetTokenUser()
 	s := labelled.String()
-	if !strings.HasPrefix(s, "D:P(A;;GA;;;"+u.User.Sid.String()+")") || strings.Count(s, "(A;") != 1 || !strings.Contains(s, "ML;;NW;;;ME") {
+	// Windows writes a well-known SID by its alias (LA for the built-in Administrator, as on CI runners), so the entry
+	// expected is written back the same way before comparing.
+	want, err := windows.SecurityDescriptorFromString("D:P(A;;GA;;;" + u.User.Sid.String() + ")")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(s, want.String()) || strings.Count(s, "(A;") != 1 || !strings.Contains(s, "ML;;NW;;;ME") {
 		t.Fatalf("security descriptor %s", s)
 	}
 	if err := sameUser(uint32(os.Getpid())); err != nil {
